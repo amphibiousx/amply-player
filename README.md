@@ -7,9 +7,9 @@ Amply is an experimental third-party SoundCloud client for Android featuring a c
 ## Screenshots
 
 <p align="center">
-  <img src="assets/6480.png" width="30%" alt="Home" />
-  <img src="assets/6481.png" width="30%" alt="Now Playing" />
-  <img src="assets/6482.png" width="30%" alt="Settings" />
+  <img src="assets/Screenshot_20261227-191535.png" width="30%" alt="Home" />
+  <img src="assets/Screenshot_20261227-191542.png" width="30%" alt="Now Playing" />
+  <img src="assets/Screenshot_20261227-191549.png" width="30%" alt="Settings" />
 </p>
 
 ## Features

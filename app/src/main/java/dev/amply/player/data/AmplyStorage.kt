@@ -7,9 +7,14 @@ import dev.amply.player.model.FavoriteSource
 import dev.amply.player.model.PendingPlaylistOp
 import dev.amply.player.model.PlayEvent
 import dev.amply.player.model.RepeatModeOption
+import dev.amply.player.model.SortConfig
+import dev.amply.player.model.SortDirection
+import dev.amply.player.model.SortScreenType
 import dev.amply.player.model.SoundCloudAlbumSummary
 import dev.amply.player.model.Track
+import dev.amply.player.model.TrackSortOption
 import dev.amply.player.model.UserAlbum
+import dev.amply.player.model.defaultSortConfigFor
 import dev.amply.player.player.AmplyThemeMode
 import dev.amply.player.player.AmplyUiState
 import dev.amply.player.ui.theme.AmplyAppearanceSettings
@@ -29,6 +34,26 @@ class AmplyStorage(context: Context) {
 
     fun setOnboardingCompleted(completed: Boolean) {
         prefs.edit().putBoolean("onboarding_completed", completed).apply()
+    }
+
+    fun loadSortConfigs(): Map<SortScreenType, SortConfig> = buildMap {
+        SortScreenType.entries.forEach { screen ->
+            val fallback = defaultSortConfigFor(screen)
+            val option = prefs.getString("sort_${screen.name}_option", null)
+                ?.let { runCatching { TrackSortOption.valueOf(it) }.getOrNull() }
+                ?: fallback.option
+            val direction = prefs.getString("sort_${screen.name}_direction", null)
+                ?.let { runCatching { SortDirection.valueOf(it) }.getOrNull() }
+                ?: fallback.direction
+            put(screen, SortConfig(option = option, direction = direction))
+        }
+    }
+
+    fun saveSortConfig(screen: SortScreenType, config: SortConfig) {
+        prefs.edit()
+            .putString("sort_${screen.name}_option", config.option.name)
+            .putString("sort_${screen.name}_direction", config.direction.name)
+            .apply()
     }
 
 
@@ -138,6 +163,12 @@ class AmplyStorage(context: Context) {
             state.favoriteTrackIds.forEach { favArr.put(it) }
             root.put("favoriteTrackIds", favArr)
 
+            val favLikedAtObj = JSONObject()
+            state.favoriteLikedAt.forEach { (tid, ts) ->
+                if (tid.isNotBlank() && ts > 0L) favLikedAtObj.put(tid, ts)
+            }
+            root.put("favoriteLikedAt", favLikedAtObj)
+
             val favSourcesObj = JSONObject()
             state.favoriteSources.forEach { (tid, src) ->
                 if (tid.isNotBlank()) favSourcesObj.put(tid, src.name)
@@ -164,12 +195,17 @@ class AmplyStorage(context: Context) {
             state.albums.forEach { album ->
                 val tids = JSONArray()
                 album.trackIds.forEach { tids.put(it) }
+                val addedAtObj = JSONObject()
+                album.trackAddedAt.forEach { (tid, ts) ->
+                    if (tid.isNotBlank() && ts > 0L) addedAtObj.put(tid, ts)
+                }
                 albumsArr.put(
                     JSONObject()
                         .put("id", album.id)
                         .put("title", album.title)
                         .put("description", album.description)
                         .put("trackIds", tids)
+                        .put("trackAddedAt", addedAtObj)
                         .put("isAlbum", album.isAlbum)
                         .put("artworkUrl", album.artworkUrl)
                         .apply {
@@ -185,6 +221,10 @@ class AmplyStorage(context: Context) {
             state.syncedAlbums.forEach { album ->
                 val tids = JSONArray()
                 album.trackIds.forEach { tids.put(it) }
+                val addedAtObj = JSONObject()
+                album.trackAddedAt.forEach { (tid, ts) ->
+                    if (tid.isNotBlank() && ts > 0L) addedAtObj.put(tid, ts)
+                }
                 syncedAlbumsArr.put(
                     JSONObject()
                         .put("id", album.id)
@@ -194,6 +234,7 @@ class AmplyStorage(context: Context) {
                         .put("trackCount", album.trackCount)
                         .put("description", album.description)
                         .put("trackIds", tids)
+                        .put("trackAddedAt", addedAtObj)
                 )
             }
             root.put("syncedAlbums", syncedAlbumsArr)
@@ -248,15 +289,20 @@ class AmplyStorage(context: Context) {
             }
             root.put("pendingPlaylistOps", pendingPlaylistArr)
 
-            backupManager.writeAtomicWithBackup(root.toString())
+            val stateScore = state.allKnownTracks.size +
+                state.favoriteTrackIds.size +
+                state.albums.size +
+                state.playHistory.size +
+                state.followingArtists.size +
+                state.downloadedTrackIds.size
+            backupManager.writeAtomicWithBackup(root.toString(), precomputedScore = stateScore)
         }
     }
 
     fun load(): AmplyUiState? {
-        backupManager.catchUpOnStart()
-        if (!stateFile.exists()) return null
+        val rawText = backupManager.loadPrimaryOrRecover() ?: return null
         return runCatching {
-            val root = JSONObject(stateFile.readText())
+            val root = JSONObject(rawText)
 
             val accObj = root.optJSONObject("account")
             val account = if (accObj != null) {
@@ -292,6 +338,23 @@ class AmplyStorage(context: Context) {
             val favArr = root.optJSONArray("favoriteTrackIds") ?: JSONArray()
             for (i in 0 until favArr.length()) {
                 favArr.optString(i).takeIf { it.isNotBlank() }?.let(favIds::add)
+            }
+
+            val favLikedAt = mutableMapOf<String, Long>()
+            root.optJSONObject("favoriteLikedAt")?.let { obj ->
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val ts = obj.optLong(k, 0L)
+                    if (k.isNotBlank() && ts > 0L) favLikedAt[k] = ts
+                }
+            }
+            // Backfill legacy favorites without timestamps (prior append order: last = newest).
+            var favSeq = 1L
+            favIds.forEach { tid ->
+                if (tid !in favLikedAt) {
+                    favLikedAt[tid] = favSeq++
+                }
             }
 
             val favSources = mutableMapOf<String, FavoriteSource>()
@@ -357,6 +420,25 @@ class AmplyStorage(context: Context) {
                     .trim()
                     .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
                 if (scPlaylistId != null && scPlaylistId in deletedSoundCloudPlaylistIds) continue
+                val addedAt = mutableMapOf<String, Long>()
+                ao.optJSONObject("trackAddedAt")?.let { mapObj ->
+                    val keys = mapObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val ts = mapObj.optLong(k, 0L)
+                        if (k.isNotBlank() && ts > 0L) addedAt[k] = ts
+                    }
+                }
+                if (scPlaylistId == null) {
+                    var seq = 1L
+                    tids.forEach { tid ->
+                        if (tid !in addedAt) addedAt[tid] = seq++
+                    }
+                } else {
+                    tids.forEachIndexed { idx, tid ->
+                        if (tid !in addedAt) addedAt[tid] = (tids.size - idx).toLong().coerceAtLeast(1L)
+                    }
+                }
                 albums.add(
                     UserAlbum(
                         id = albumId,
@@ -365,7 +447,8 @@ class AmplyStorage(context: Context) {
                         trackIds = tids,
                         soundCloudPlaylistId = scPlaylistId,
                         isAlbum = ao.optBoolean("isAlbum", false),
-                        artworkUrl = ao.optString("artworkUrl", "")
+                        artworkUrl = ao.optString("artworkUrl", ""),
+                        trackAddedAt = addedAt
                     )
                 )
             }
@@ -530,6 +613,18 @@ class AmplyStorage(context: Context) {
                 for (j in 0 until tArr.length()) {
                     tArr.optString(j).takeIf { it.isNotBlank() }?.let(tids::add)
                 }
+                val addedAt = mutableMapOf<String, Long>()
+                ao.optJSONObject("trackAddedAt")?.let { mapObj ->
+                    val keys = mapObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val ts = mapObj.optLong(k, 0L)
+                        if (k.isNotBlank() && ts > 0L) addedAt[k] = ts
+                    }
+                }
+                tids.forEachIndexed { idx, tid ->
+                    if (tid !in addedAt) addedAt[tid] = (tids.size - idx).toLong().coerceAtLeast(1L)
+                }
                 syncedAlbums.add(
                     SoundCloudAlbumSummary(
                         id = id,
@@ -538,7 +633,8 @@ class AmplyStorage(context: Context) {
                         artworkUrl = ao.optString("artworkUrl", ""),
                         trackCount = ao.optInt("trackCount", tids.size),
                         trackIds = tids,
-                        description = ao.optString("description", "")
+                        description = ao.optString("description", ""),
+                        trackAddedAt = addedAt
                     )
                 )
             }
@@ -569,7 +665,9 @@ class AmplyStorage(context: Context) {
                 account = account,
                 allKnownTracks = knownMap,
                 favoriteTrackIds = favIds,
+                favoriteLikedAt = favLikedAt,
                 favoriteSources = favSources,
+                sortConfigs = loadSortConfigs(),
                 pendingLikeOps = pendingLikeOps,
                 followingArtists = followingArtists.distinct(),
                 unfollowedArtists = unfollowedArtists,

@@ -33,12 +33,20 @@ import dev.amply.player.model.SoundCloudAlbumSummary
 import dev.amply.player.ui.theme.AmplyAppearanceSettings
 import dev.amply.player.model.PlayEvent
 import dev.amply.player.model.RepeatModeOption
+import dev.amply.player.model.SortConfig
+import dev.amply.player.model.SortDirection
+import dev.amply.player.model.SortScreenType
 import dev.amply.player.model.Track
+import dev.amply.player.model.TrackSortOption
 import dev.amply.player.model.UserAlbum
+import dev.amply.player.model.defaultSortConfigFor
+import dev.amply.player.model.nextMonotonicTimestamp
+import dev.amply.player.model.sortTracks
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -75,8 +83,10 @@ data class AmplyUiState(
     val isSearching: Boolean = false,
     val searchError: String? = null,
     val favoriteTrackIds: Set<String> = emptySet(),
+    val favoriteLikedAt: Map<String, Long> = emptyMap(),
     val favoriteSources: Map<String, FavoriteSource> = emptyMap(),
     val pendingLikeOps: Map<String, Boolean> = emptyMap(),
+    val sortConfigs: Map<SortScreenType, SortConfig> = SortScreenType.entries.associateWith(::defaultSortConfigFor),
     val allKnownTracks: Map<String, Track> = emptyMap(),
     val albums: List<UserAlbum> = emptyList(),
     val syncedAlbums: List<SoundCloudAlbumSummary> = emptyList(),
@@ -116,6 +126,11 @@ data class AmplyUiState(
     val downloadingTrackId: String? = null,
     val downloadErrorTrackId: String? = null,
     val downloadErrorMessage: String? = null,
+    val isBatchDownloading: Boolean = false,
+    val batchDownloadCompleted: Int = 0,
+    val batchDownloadTotal: Int = 0,
+    val batchDownloadFailed: Int = 0,
+    val batchDownloadStatus: String? = null,
     val isSigningIn: Boolean = false,
     val authError: String? = null,
     val isSyncingLibrary: Boolean = false,
@@ -151,7 +166,14 @@ data class AmplyUiState(
         get() = (positionMs.toFloat() / durationMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
 
     val favoriteTracks: List<Track>
-        get() = favoriteTrackIds.mapNotNull { allKnownTracks[it] }
+        get() = sortTracks(
+            tracks = favoriteTrackIds.mapNotNull { allKnownTracks[it] },
+            config = SortConfig(TrackSortOption.DATE_ADDED, SortDirection.DESC),
+            timestampsMs = favoriteLikedAt
+        )
+
+    fun sortConfigFor(screen: SortScreenType): SortConfig =
+        sortConfigs[screen] ?: defaultSortConfigFor(screen)
 
     val uploadedTracks: List<Track>
         get() = uploadedTrackIds.mapNotNull { allKnownTracks[it] }
@@ -251,7 +273,7 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var mediaController: MediaController? = null
 
     private val _uiState = MutableStateFlow(
-        (storage.load() ?: AmplyUiState()).copy(
+        (storage.load() ?: AmplyUiState(sortConfigs = storage.loadSortConfigs())).copy(
             isSigningIn = false,
             authError = null,
             syncStatus = null,
@@ -259,7 +281,12 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
             searchQuery = "",
             searchResults = emptyList(),
             isSearching = false,
-            searchError = null
+            searchError = null,
+            isBatchDownloading = false,
+            batchDownloadCompleted = 0,
+            batchDownloadTotal = 0,
+            batchDownloadFailed = 0,
+            batchDownloadStatus = null
         )
     )
     val uiState: StateFlow<AmplyUiState> = _uiState.asStateFlow()
@@ -284,6 +311,7 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
     private var playJob: kotlinx.coroutines.Job? = null
     private var autoMixJob: kotlinx.coroutines.Job? = null
     private var pendingTrackDelayJob: kotlinx.coroutines.Job? = null
+    private var batchDownloadJob: kotlinx.coroutines.Job? = null
     private var unshuffledQueueTail: List<Track>? = null
     @Volatile private var autoMixSeedTrackId: String? = null
     @Volatile private var autoMixPlayWhenReady: Boolean = false
@@ -1289,6 +1317,7 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             persistJob?.cancel()
             persistJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                delay(150L)
                 if (!isActive) return@launch
                 val snapshot = _uiState.value
                 synchronized(persistLock) { storage.save(snapshot) }
@@ -1297,6 +1326,9 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun connectMediaSession(app: Application) {
+        controllerFuture?.let { previous ->
+            runCatching { MediaController.releaseFuture(previous) }
+        }
         val token = SessionToken(app, ComponentName(app, AmplyPlaybackService::class.java))
         val newFuture = MediaController.Builder(app, token)
             .setListener(object : MediaController.Listener {
@@ -1666,6 +1698,18 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         persistState()
     }
 
+    fun clearListeningHistory() {
+        _uiState.update { it.copy(recentlyPlayed = emptyList()) }
+        persistState()
+    }
+
+    fun updateSortConfig(screen: SortScreenType, config: SortConfig) {
+        _uiState.update { state ->
+            state.copy(sortConfigs = state.sortConfigs + (screen to config))
+        }
+        storage.saveSortConfig(screen, config)
+    }
+
     fun playTrack(track: Track, newQueue: List<Track>? = null) {
         playTrackInternal(track = track, newQueue = newQueue, isAutoTransition = false)
     }
@@ -1675,7 +1719,8 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         newQueue: List<Track>? = null,
         isAutoTransition: Boolean,
         collectionId: String? = null,
-        preserveCollection: Boolean = false
+        preserveCollection: Boolean = false,
+        keepShuffle: Boolean = false
     ) {
         if (track.id.isBlank()) return
         cancelPendingTrackDelay()
@@ -1738,6 +1783,11 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                 preserveCollection -> state.activeCollectionId
                 else -> null
             }
+            val nextShuffleEnabled = when {
+                keepShuffle -> state.isShuffleEnabled
+                newQueue != null -> false
+                else -> state.isShuffleEnabled
+            }
 
             state.copy(
                 currentTrack = track,
@@ -1752,6 +1802,7 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                 autoMixStatus = null,
                 activeMixQueueTag = if (keepMixTag) state.activeMixQueueTag else null,
                 activeCollectionId = nextCollectionId,
+                isShuffleEnabled = nextShuffleEnabled,
                 isBuffering = true
             )
         }
@@ -2032,6 +2083,46 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                 collectionId = collectionId
             )
         }
+    }
+
+    fun toggleCollectionShuffle(collectionId: String, tracks: List<Track>) {
+        val unique = tracks.distinctBy { it.id }
+        if (unique.isEmpty()) return
+        val state = _uiState.value
+        val isThisCollectionActive = state.activeCollectionId == collectionId &&
+            state.currentTrack?.let { cur -> unique.any { it.id == cur.id } } == true
+        if (state.isShuffleEnabled && isThisCollectionActive) {
+            toggleShuffle()
+            return
+        }
+        if (state.isShuffleEnabled && state.activeCollectionId == collectionId) {
+            _uiState.update { it.copy(isShuffleEnabled = false) }
+            unshuffledQueueTail = null
+            persistState()
+            return
+        }
+        val currentId = state.currentTrack?.id
+        if (isThisCollectionActive && currentId != null && state.queue.any { it.id == currentId }) {
+            toggleShuffle()
+            return
+        }
+        playShuffledCollection(collectionId, unique)
+    }
+
+    fun playShuffledCollection(collectionId: String, tracks: List<Track>) {
+        val unique = tracks.distinctBy { it.id }
+        if (unique.isEmpty()) return
+        val shuffled = unique.shuffled()
+        val first = shuffled.first()
+        _uiState.update { it.copy(isShuffleEnabled = true) }
+        playTrackInternal(
+            track = first,
+            newQueue = shuffled,
+            isAutoTransition = false,
+            collectionId = collectionId,
+            keepShuffle = true
+        )
+        unshuffledQueueTail = unique.filterNot { it.id == first.id }
     }
 
     fun onTrackItemClickedKeepingQueue(track: Track) {
@@ -2423,7 +2514,16 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { state ->
             val merged = state.allKnownTracks + (track.id to track)
             desiredLiked = track.id !in state.favoriteTrackIds
-            val updatedFavs = if (desiredLiked) state.favoriteTrackIds + track.id else state.favoriteTrackIds - track.id
+            val updatedFavs = if (desiredLiked) {
+                linkedSetOf(track.id).apply { addAll(state.favoriteTrackIds) }
+            } else {
+                state.favoriteTrackIds - track.id
+            }
+            val updatedLikedAt = if (desiredLiked) {
+                state.favoriteLikedAt + (track.id to nextMonotonicTimestamp(state.favoriteLikedAt))
+            } else {
+                state.favoriteLikedAt - track.id
+            }
             val updatedSources = if (desiredLiked) {
                 val existingSrc = state.favoriteSources[track.id]
                 val nextSrc = if (existingSrc == FavoriteSource.ONLINE || existingSrc == FavoriteSource.BOTH) {
@@ -2437,6 +2537,7 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
             }
             state.copy(
                 favoriteTrackIds = updatedFavs,
+                favoriteLikedAt = updatedLikedAt,
                 favoriteSources = updatedSources,
                 allKnownTracks = merged
             )
@@ -2479,7 +2580,11 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
             val mergedKnown = state.allKnownTracks + (track.id to track)
             val updatedAlbums = state.albums.map { album ->
                 if (album.id == albumId) {
-                    album.copy(trackIds = (album.trackIds + track.id).distinct())
+                    val ts = nextMonotonicTimestamp(album.trackAddedAt)
+                    album.copy(
+                        trackIds = (listOf(track.id) + album.trackIds).distinct(),
+                        trackAddedAt = album.trackAddedAt + (track.id to ts)
+                    )
                 } else {
                     album
                 }
@@ -2498,7 +2603,10 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
             state.copy(
                 albums = state.albums.map { album ->
                     if (album.id == albumId) {
-                        album.copy(trackIds = album.trackIds.filterNot { it == track.id })
+                        album.copy(
+                            trackIds = album.trackIds.filterNot { it == track.id },
+                            trackAddedAt = album.trackAddedAt - track.id
+                        )
                     } else {
                         album
                     }
@@ -2624,9 +2732,17 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                     val updatedAlbums = if (userAlbum != null) {
                         state.albums.map { a ->
                             if (a.id == albumId) {
+                                val mergedIds = (newIds + a.trackIds).distinct()
+                                val nextAddedAt = a.trackAddedAt.toMutableMap()
+                                newIds.forEachIndexed { idx, tid ->
+                                    if (tid !in nextAddedAt) {
+                                        nextAddedAt[tid] = (newIds.size - idx).toLong().coerceAtLeast(1L)
+                                    }
+                                }
                                 a.copy(
-                                    trackIds = (newIds + a.trackIds).distinct(),
-                                    artworkUrl = details.artworkUrl.ifBlank { a.artworkUrl }
+                                    trackIds = mergedIds,
+                                    artworkUrl = details.artworkUrl.ifBlank { a.artworkUrl },
+                                    trackAddedAt = nextAddedAt
                                 )
                             } else {
                                 a
@@ -2639,10 +2755,17 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                         state.syncedAlbums.map { sa ->
                             if (sa.id == scAlbum.id) {
                                 val mergedIds = (newIds + sa.trackIds).distinct()
+                                val nextAddedAt = sa.trackAddedAt.toMutableMap()
+                                newIds.forEachIndexed { idx, tid ->
+                                    if (tid !in nextAddedAt) {
+                                        nextAddedAt[tid] = (newIds.size - idx).toLong().coerceAtLeast(1L)
+                                    }
+                                }
                                 sa.copy(
                                     trackIds = mergedIds,
                                     trackCount = sa.trackCount.coerceAtLeast(details.totalTrackCount).coerceAtLeast(mergedIds.size),
-                                    artworkUrl = details.artworkUrl.ifBlank { sa.artworkUrl }
+                                    artworkUrl = details.artworkUrl.ifBlank { sa.artworkUrl },
+                                    trackAddedAt = nextAddedAt
                                 )
                             } else {
                                 sa
@@ -2747,7 +2870,8 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
             title = clean,
             description = description.trim(),
             trackIds = listOf(track.id),
-            isAlbum = isAlbum
+            isAlbum = isAlbum,
+            trackAddedAt = mapOf(track.id to System.currentTimeMillis())
         )
         _uiState.update { state ->
             state.copy(
@@ -2903,6 +3027,150 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun dismissBatchDownloadStatus() {
+        _uiState.update { it.copy(batchDownloadStatus = null) }
+    }
+
+    fun cancelBatchDownload() {
+        batchDownloadJob?.cancel()
+        batchDownloadJob = null
+        _uiState.update {
+            it.copy(
+                isBatchDownloading = false,
+                isDownloadingTrack = false,
+                downloadingTrackId = null,
+                batchDownloadStatus = currentStrings().batchDownloadCancelled
+            )
+        }
+    }
+
+    fun downloadAllTracks(tracks: List<Track>) {
+        if (_uiState.value.isBatchDownloading) return
+        val uniqueTracks = tracks.distinctBy { it.id }.filter { it.id.isNotBlank() }
+        if (uniqueTracks.isEmpty()) return
+        val alreadyDownloaded = _uiState.value.downloadedTrackIds.toSet()
+        val pending = uniqueTracks.filterNot { it.id in alreadyDownloaded }
+        val initialDone = uniqueTracks.size - pending.size
+        if (pending.isEmpty()) {
+            _uiState.update {
+                it.copy(batchDownloadStatus = currentStrings().batchDownloadAllAlready)
+            }
+            return
+        }
+        batchDownloadJob?.cancel()
+        val launchedJob = viewModelScope.launch(
+            context = Dispatchers.IO,
+            start = kotlinx.coroutines.CoroutineStart.LAZY
+        ) {
+            val thisJob = coroutineContext[kotlinx.coroutines.Job]
+            var completed = initialDone
+            var failed = 0
+            val total = uniqueTracks.size
+            _uiState.update { state ->
+                val merged = state.allKnownTracks.toMutableMap()
+                pending.forEach { merged[it.id] = it }
+                state.copy(
+                    allKnownTracks = merged,
+                    isBatchDownloading = true,
+                    isDownloadingTrack = true,
+                    downloadingTrackId = pending.first().id,
+                    batchDownloadCompleted = completed,
+                    batchDownloadTotal = total,
+                    batchDownloadFailed = 0,
+                    batchDownloadStatus = null,
+                    downloadErrorTrackId = null,
+                    downloadErrorMessage = null
+                )
+            }
+            var cancelled = false
+            try {
+                for (track in pending) {
+                    ensureActive()
+                    _uiState.update {
+                        it.copy(
+                            downloadingTrackId = track.id,
+                            batchDownloadCompleted = completed,
+                            batchDownloadFailed = failed
+                        )
+                    }
+                    if (track.transcodingUrl.isBlank() && !track.permalinkUrl.startsWith("http")) {
+                        failed++
+                        continue
+                    }
+                    var effective = track
+                    if (effective.transcodingUrl.isBlank() && effective.permalinkUrl.startsWith("http")) {
+                        val resolved = soundCloudClient.resolveByUrl(effective.permalinkUrl).getOrNull()?.firstOrNull()
+                        if (resolved != null && resolved.transcodingUrl.isNotBlank()) {
+                            effective = effective.copy(transcodingUrl = resolved.transcodingUrl)
+                        }
+                    }
+                    ensureActive()
+                    val res = soundCloudClient.downloadTrackToDownloads(
+                        context = getApplication(),
+                        track = effective,
+                        oauthToken = currentOAuthToken,
+                        rawCookies = currentRawCookies
+                    )
+                    res.onSuccess {
+                        completed++
+                        _uiState.update { state ->
+                            state.copy(
+                                allKnownTracks = state.allKnownTracks + (effective.id to effective),
+                                downloadedTrackIds = listOf(effective.id) + state.downloadedTrackIds.filterNot { it == effective.id },
+                                batchDownloadCompleted = completed,
+                                downloadErrorTrackId = null,
+                                downloadErrorMessage = null
+                            )
+                        }
+                        persistState()
+                    }.onFailure { err ->
+                        if (err is kotlinx.coroutines.CancellationException) throw err
+                        failed++
+                        val msg = when (err) {
+                            is SecurityException -> currentStrings().toastDownloadNoPermission
+                            else -> formatUserError(
+                                err,
+                                fallback = currentStrings().toastDownloadFailed(currentStrings().toastDownloadErrorFallback)
+                            )
+                        }
+                        _uiState.update {
+                            it.copy(
+                                batchDownloadFailed = failed,
+                                downloadErrorTrackId = track.id,
+                                downloadErrorMessage = msg
+                            )
+                        }
+                    }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                cancelled = true
+                throw ce
+            } finally {
+                if (batchDownloadJob === thisJob) {
+                    val s = currentStrings()
+                    _uiState.update {
+                        it.copy(
+                            isBatchDownloading = false,
+                            isDownloadingTrack = false,
+                            downloadingTrackId = null,
+                            batchDownloadCompleted = completed,
+                            batchDownloadTotal = total,
+                            batchDownloadFailed = failed,
+                            batchDownloadStatus = if (cancelled) {
+                                s.batchDownloadCancelled
+                            } else {
+                                s.batchDownloadFinished(completed, total, failed)
+                            }
+                        )
+                    }
+                    batchDownloadJob = null
+                }
+            }
+        }
+        batchDownloadJob = launchedJob
+        launchedJob.start()
+    }
+
     fun importFromUrl(url: String) {
         viewModelScope.launch {
             _uiState.update { it.copy(isImporting = true, transferStatus = null) }
@@ -2917,16 +3185,27 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                     val merged = state.allKnownTracks.toMutableMap()
                     tracks.forEach { merged[it.id] = it }
                     val newIds = tracks.map { it.id }
+                    val baseTs = nextMonotonicTimestamp(state.favoriteLikedAt)
+                    val addedMap = buildMap<String, Long> {
+                        newIds.forEachIndexed { idx, tid ->
+                            put(tid, baseTs + (newIds.size - idx))
+                        }
+                    }
                     val importedAlbum = UserAlbum(
                         id = UUID.randomUUID().toString(),
                         title = s.importScTitle(tracks.size),
                         description = url.trim(),
-                        trackIds = newIds
+                        trackIds = newIds,
+                        trackAddedAt = addedMap
                     )
                     state.copy(
                         isImporting = false,
                         allKnownTracks = merged,
-                        favoriteTrackIds = state.favoriteTrackIds + newIds,
+                        favoriteTrackIds = linkedSetOf<String>().apply {
+                            addAll(newIds)
+                            addAll(state.favoriteTrackIds)
+                        },
+                        favoriteLikedAt = state.favoriteLikedAt + addedMap,
                         albums = listOf(importedAlbum) + state.albums,
                         transferStatus = s.transferImportedCount(tracks.size)
                     )
@@ -2963,9 +3242,20 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { state ->
                 val merged = state.allKnownTracks.toMutableMap()
                 imported.forEach { merged[it.id] = it }
+                val importedIds = imported.map { it.id }
+                val baseTs = nextMonotonicTimestamp(state.favoriteLikedAt)
+                val addedMap = buildMap<String, Long> {
+                    importedIds.forEachIndexed { idx, tid ->
+                        put(tid, baseTs + (importedIds.size - idx))
+                    }
+                }
                 state.copy(
                     allKnownTracks = merged,
-                    favoriteTrackIds = state.favoriteTrackIds + imported.map { it.id },
+                    favoriteTrackIds = linkedSetOf<String>().apply {
+                        addAll(importedIds)
+                        addAll(state.favoriteTrackIds)
+                    },
+                    favoriteLikedAt = state.favoriteLikedAt + addedMap,
                     transferStatus = currentStrings().transferRestoredJson(imported.size)
                 )
             }
@@ -3329,6 +3619,18 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     state.favoriteTrackIds
                 }
+                val mergedFavLikedAt = if (likes != null) {
+                    val nextLikedAt = state.favoriteLikedAt.toMutableMap()
+                    likes.forEachIndexed { idx, track ->
+                        if (track.id in mergedFavIds && track.id !in nextLikedAt) {
+                            nextLikedAt[track.id] = (likes.size - idx).toLong().coerceAtLeast(1L)
+                        }
+                    }
+                    nextLikedAt.keys.retainAll(mergedFavIds)
+                    nextLikedAt
+                } else {
+                    state.favoriteLikedAt
+                }
                 val syncedPlaylists = playlistsResult.getOrNull()
                 val mergedAlbums = if (syncedPlaylists != null) {
                     val activeLocal = state.albums.filterNot {
@@ -3341,24 +3643,37 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                     val updatedLocal = activeLocal.map { local ->
                         val scId = local.soundCloudPlaylistId ?: return@map local
                         val remote = syncedPlaylists.firstOrNull { it.id == scId } ?: return@map local
+                        val nextAddedAt = local.trackAddedAt.toMutableMap()
+                        remote.trackIds.forEachIndexed { idx, tid ->
+                            if (tid !in nextAddedAt) {
+                                nextAddedAt[tid] = (remote.trackIds.size - idx).toLong().coerceAtLeast(1L)
+                            }
+                        }
                         local.copy(
                             title = remote.title.ifBlank { local.title },
                             description = remote.description.ifBlank { local.description },
                             trackIds = (remote.trackIds + local.trackIds).distinct(),
-                            artworkUrl = remote.artworkUrl.ifBlank { local.artworkUrl }
+                            artworkUrl = remote.artworkUrl.ifBlank { local.artworkUrl },
+                            trackAddedAt = nextAddedAt
                         )
                     }
                     val newRemote = syncedPlaylists
                         .filter { it.id !in existingByScId }
                         .filterNot { it.id in state.deletedSoundCloudPlaylistIds || "sc_${it.id}" in state.deletedAlbumIds }
                         .map { remote ->
+                            val remoteAddedAt = buildMap<String, Long> {
+                                remote.trackIds.forEachIndexed { idx, tid ->
+                                    put(tid, (remote.trackIds.size - idx).toLong().coerceAtLeast(1L))
+                                }
+                            }
                             UserAlbum(
                                 id = "sc_${remote.id}",
                                 title = remote.title,
                                 description = remote.description,
                                 trackIds = remote.trackIds,
                                 soundCloudPlaylistId = remote.id,
-                                artworkUrl = remote.artworkUrl
+                                artworkUrl = remote.artworkUrl,
+                                trackAddedAt = remoteAddedAt
                             )
                         }
                     updatedLocal + newRemote
@@ -3447,10 +3762,21 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                 val nextUploadedIds = uploads?.map { it.id }?.distinct() ?: state.uploadedTrackIds
                 val nextSyncedAlbums = (albumsResult.getOrNull() ?: state.syncedAlbums)
                     .filterNot { it.id in state.deletedSoundCloudPlaylistIds || "sc_album_${it.id}" in state.deletedAlbumIds }
+                    .map { sa ->
+                        val existing = state.syncedAlbums.firstOrNull { it.id == sa.id }
+                        val nextAddedAt = (existing?.trackAddedAt ?: sa.trackAddedAt).toMutableMap()
+                        sa.trackIds.forEachIndexed { idx, tid ->
+                            if (tid !in nextAddedAt) {
+                                nextAddedAt[tid] = (sa.trackIds.size - idx).toLong().coerceAtLeast(1L)
+                            }
+                        }
+                        sa.copy(trackAddedAt = nextAddedAt)
+                    }
                 state.copy(
                     account = nextAccount,
                     allKnownTracks = mergedKnown,
                     favoriteTrackIds = mergedFavIds,
+                    favoriteLikedAt = mergedFavLikedAt,
                     albums = mergedAlbums,
                     syncedAlbums = nextSyncedAlbums,
                     uploadedTrackIds = nextUploadedIds,
@@ -4213,6 +4539,8 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         }
         persistState(sync = true)
         controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
+        mediaController = null
     }
 
     private fun currentDayKey(offsetDays: Int = 0): String {

@@ -4,7 +4,7 @@ Amply is an experimental third-party SoundCloud client for Android featuring a c
 
 ## Status / Beta Notice
 
-- Current version: `0.1.0-beta1` (early public beta).
+- Current version: `0.2.0-beta.1` (early public beta).
 - Independent third-party project — not affiliated with or endorsed by SoundCloud.
 - Because the app relies on unofficial endpoints and direct host access, network/DNS issues, temporary unavailability, and bugs may occur.
 
@@ -19,6 +19,13 @@ Amply is an experimental third-party SoundCloud client for Android featuring a c
 
 - **GitHub Releases:** [github.com/amphibiousx/amply-player](https://github.com/amphibiousx/amply-player)
 - **Telegram:** [t.me/amplydev](https://t.me/amplydev)
+
+## Installation & Build
+
+For `0.2.0-beta.1`, Amply ships as a single **universal APK** (no ABI splitting):
+
+- `Amply-0.2.0-beta.1-universal.apk` (release, unsigned until signed with your keystore)
+- `Amply-0.2.0-beta.1-universal-debug.apk` (debug, ready for sideloading)
 
 ### Build from Source
 

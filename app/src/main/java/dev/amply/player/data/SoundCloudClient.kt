@@ -7,6 +7,8 @@ import android.os.Environment
 import android.provider.MediaStore
 import dev.amply.player.model.Track
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -454,38 +456,40 @@ class SoundCloudClient(
         false
     }.getOrDefault(false)
 
-    private fun downloadHlsToTempFile(playlistUrl: String, tempFile: File): String {
-        val playlistText = fetchString(playlistUrl)
-        val parsed = parseHlsPlaylist(playlistUrl, playlistText)
-        val isFmp4 = parsed.initMapUrl != null
-        FileOutputStream(tempFile).use { out ->
-            val orderedUrls = buildList {
-                parsed.initMapUrl?.let(::add)
-                addAll(parsed.segmentUrls)
-            }
-            for (segUrl in orderedUrls) {
-                val req = Request.Builder()
-                    .url(segUrl)
-                    .header("User-Agent", userAgent)
-                    .header("Origin", "https://soundcloud.com")
-                    .header("Referer", "https://soundcloud.com/")
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IllegalStateException("Ошибка загрузки сегмента: HTTP ${resp.code}")
-                    }
-                    val stream = resp.body?.byteStream()
-                        ?: throw IllegalStateException("Пустой сегмент аудиопотока.")
-                    stream.copyTo(out)
+    private suspend fun downloadHlsToTempFile(playlistUrl: String, tempFile: File): String =
+        withContext(Dispatchers.IO) {
+            val playlistText = fetchString(playlistUrl)
+            val parsed = parseHlsPlaylist(playlistUrl, playlistText)
+            val isFmp4 = parsed.initMapUrl != null
+            FileOutputStream(tempFile).use { out ->
+                val orderedUrls = buildList {
+                    parsed.initMapUrl?.let(::add)
+                    addAll(parsed.segmentUrls)
                 }
+                for (segUrl in orderedUrls) {
+                    currentCoroutineContext().ensureActive()
+                    val req = Request.Builder()
+                        .url(segUrl)
+                        .header("User-Agent", userAgent)
+                        .header("Origin", "https://soundcloud.com")
+                        .header("Referer", "https://soundcloud.com/")
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw IllegalStateException("Ошибка загрузки сегмента: HTTP ${resp.code}")
+                        }
+                        val stream = resp.body?.byteStream()
+                            ?: throw IllegalStateException("Пустой сегмент аудиопотока.")
+                        stream.copyTo(out)
+                    }
+                }
+                out.fd.sync()
             }
-            out.fd.sync()
+            if (!looksLikeValidAudio(tempFile)) {
+                throw IllegalStateException("Загруженный файл повреждён или не является аудио.")
+            }
+            if (isFmp4) "m4a" else "mp3"
         }
-        if (!looksLikeValidAudio(tempFile)) {
-            throw IllegalStateException("Загруженный файл повреждён или не является аудио.")
-        }
-        return if (isFmp4) "m4a" else "mp3"
-    }
 
     private fun saveTempAudioToDownloads(
         context: Context,
@@ -561,7 +565,13 @@ class SoundCloudClient(
                             val input = response.body?.byteStream()
                                 ?: throw IllegalStateException("Пустой ответ от сервера.")
                             FileOutputStream(tempFile).use { out ->
-                                input.copyTo(out)
+                                val buffer = ByteArray(16 * 1024)
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    out.write(buffer, 0, read)
+                                }
                                 out.fd.sync()
                             }
                         }

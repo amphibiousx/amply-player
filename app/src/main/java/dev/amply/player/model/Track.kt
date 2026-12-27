@@ -41,7 +41,8 @@ data class UserAlbum(
     val trackIds: List<String> = emptyList(),
     val soundCloudPlaylistId: String? = null,
     val isAlbum: Boolean = false,
-    val artworkUrl: String = ""
+    val artworkUrl: String = "",
+    val trackAddedAt: Map<String, Long> = emptyMap()
 )
 
 @Immutable
@@ -52,8 +53,109 @@ data class SoundCloudAlbumSummary(
     val artworkUrl: String = "",
     val trackCount: Int = 0,
     val trackIds: List<String> = emptyList(),
-    val description: String = ""
+    val description: String = "",
+    val trackAddedAt: Map<String, Long> = emptyMap()
 )
+
+enum class TrackSortOption {
+    DATE_ADDED,
+    TITLE,
+    ARTIST,
+    DURATION
+}
+
+enum class SortDirection {
+    DESC,
+    ASC
+}
+
+enum class SortScreenType {
+    FAVORITES,
+    HISTORY,
+    PLAYLIST,
+    ALBUM
+}
+
+@Immutable
+data class SortConfig(
+    val option: TrackSortOption = TrackSortOption.DATE_ADDED,
+    val direction: SortDirection = SortDirection.DESC
+)
+
+fun defaultSortConfigFor(@Suppress("UNUSED_PARAMETER") screen: SortScreenType): SortConfig =
+    SortConfig(option = TrackSortOption.DATE_ADDED, direction = SortDirection.DESC)
+
+fun defaultSortDirectionFor(option: TrackSortOption): SortDirection = when (option) {
+    TrackSortOption.DATE_ADDED -> SortDirection.DESC
+    TrackSortOption.TITLE -> SortDirection.ASC
+    TrackSortOption.ARTIST -> SortDirection.ASC
+    TrackSortOption.DURATION -> SortDirection.DESC
+}
+
+fun nextMonotonicTimestamp(existing: Map<String, Long>): Long {
+    val now = System.currentTimeMillis()
+    val maxExisting = existing.values.maxOrNull() ?: 0L
+    return maxOf(now, maxExisting + 1L)
+}
+
+fun sortTracks(
+    tracks: List<Track>,
+    config: SortConfig,
+    timestampsMs: Map<String, Long>
+): List<Track> {
+    val unique = tracks.distinctBy { it.id }
+    if (unique.size <= 1) return unique
+    val indexed = unique.withIndex()
+    val sorted = when (config.option) {
+        TrackSortOption.DATE_ADDED -> {
+            if (config.direction == SortDirection.DESC) {
+                indexed.sortedWith(
+                    compareByDescending<IndexedValue<Track>> { timestampsMs[it.value.id] ?: 0L }
+                        .thenBy { it.index }
+                )
+            } else {
+                indexed.sortedWith(
+                    compareBy<IndexedValue<Track>> { timestampsMs[it.value.id] ?: 0L }
+                        .thenByDescending { it.index }
+                )
+            }
+        }
+        TrackSortOption.TITLE -> {
+            val base = Comparator<IndexedValue<Track>> { a, b ->
+                val cmp = a.value.title.compareTo(b.value.title, ignoreCase = true)
+                if (cmp != 0) cmp
+                else a.value.artist.compareTo(b.value.artist, ignoreCase = true)
+                    .takeIf { it != 0 } ?: a.index.compareTo(b.index)
+            }
+            indexed.sortedWith(if (config.direction == SortDirection.ASC) base else base.reversed())
+        }
+        TrackSortOption.ARTIST -> {
+            val base = Comparator<IndexedValue<Track>> { a, b ->
+                val cmp = a.value.artist.compareTo(b.value.artist, ignoreCase = true)
+                if (cmp != 0) cmp
+                else a.value.title.compareTo(b.value.title, ignoreCase = true)
+                    .takeIf { it != 0 } ?: a.index.compareTo(b.index)
+            }
+            indexed.sortedWith(if (config.direction == SortDirection.ASC) base else base.reversed())
+        }
+        TrackSortOption.DURATION -> {
+            if (config.direction == SortDirection.DESC) {
+                indexed.sortedWith(
+                    compareByDescending<IndexedValue<Track>> { it.value.durationMs }
+                        .thenBy { it.value.title.lowercase() }
+                        .thenBy { it.index }
+                )
+            } else {
+                indexed.sortedWith(
+                    compareBy<IndexedValue<Track>> { it.value.durationMs }
+                        .thenBy { it.value.title.lowercase() }
+                        .thenBy { it.index }
+                )
+            }
+        }
+    }
+    return sorted.map { it.value }
+}
 
 @Immutable
 data class AccountState(

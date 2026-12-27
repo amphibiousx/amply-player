@@ -535,6 +535,12 @@ class MainActivity : ComponentActivity() {
                                         onPlayTrackInCollection = vm::onTrackItemClickedInCollection,
                                         onHydrateAlbum = vm::hydrateAlbumTracksIfMissing,
                                         onToggleFollowArtist = vm::toggleFollowArtist,
+                                        onClearHistory = vm::clearListeningHistory,
+                                        onUpdateSortConfig = vm::updateSortConfig,
+                                        onShuffleCollection = vm::toggleCollectionShuffle,
+                                        onDownloadAll = vm::downloadAllTracks,
+                                        onCancelBatchDownload = vm::cancelBatchDownload,
+                                        onDismissBatchDownloadStatus = vm::dismissBatchDownloadStatus,
                                         onOpenAccount = { vm.openOverlay(OverlayRoute.ACCOUNT) }
                                     )
                                 }

@@ -322,6 +322,35 @@ interface AmplyStrings {
     val syncInProgress: String
     val transferNotFound: String
     val transferInvalidJson: String
+    val clearHistoryDesc: String
+    val clearHistoryConfirmTitle: String
+    val clearHistoryConfirmSub: String
+    val sortDesc: String
+    val sortTitle: String
+    val sortDirectionTitle: String
+    val sortOptionDateAdded: String
+    val sortOptionTitle: String
+    val sortOptionArtist: String
+    val sortOptionDuration: String
+    val sortDirNewestFirst: String
+    val sortDirReverse: String
+    val sortDirAscAlpha: String
+    val sortDirDescAlpha: String
+    val sortDirLongestFirst: String
+    val sortDirShortestFirst: String
+    val downloadAllLabel: String
+    val cancelDownloadDesc: String
+    val shuffleLabel: String
+    val batchDownloadAllAlready: String
+    val batchDownloadCancelled: String
+    fun batchDownloadProgress(done: Int, total: Int): String =
+        if (languageCode == "ru") "Загружено $done из $total" else "Downloaded $done of $total"
+    fun batchDownloadFinished(done: Int, total: Int, failed: Int): String =
+        if (languageCode == "ru") {
+            if (failed > 0) "Скачано $done из $total (ошибок: $failed)" else "Скачано $done из $total"
+        } else {
+            if (failed > 0) "Downloaded $done of $total ($failed failed)" else "Downloaded $done of $total"
+        }
     fun formatTrackCount(count: Int): String = if (languageCode == "ru") {
         val mod100 = count % 100
         val mod10 = count % 10
@@ -639,7 +668,7 @@ object RuAmplyStrings : AmplyStrings {
     override val audioQualitySection = "Качество и переходы"
     override val highQualityTitle = "Высокое качество потока"
     override val highQualitySub = "Максимальный доступный битрейт"
-    override val gaplessTitle = "Без пауз (Gapless)"
+    override val gaplessTitle = "Без пауз"
     override val gaplessSub = "Переход без тишины между треками"
     override val crossfadeTitle = "Кроссфейд"
     override val crossfadeSub = "Плавное наложение треков"
@@ -826,6 +855,27 @@ object RuAmplyStrings : AmplyStrings {
     override val syncInProgress = "Синхронизация медиатеки SoundCloud…"
     override val transferNotFound = "По ссылке треки не найдены."
     override val transferInvalidJson = "Некорректный JSON-формат."
+    override val clearHistoryDesc = "Очистить историю"
+    override val clearHistoryConfirmTitle = "Очистить историю прослушиваний?"
+    override val clearHistoryConfirmSub = "Список «Недавно звучало» будет очищен. Статистика прослушиваний сохранится."
+    override val sortDesc = "Сортировать"
+    override val sortTitle = "Сортировка"
+    override val sortDirectionTitle = "Порядок"
+    override val sortOptionDateAdded = "По дате добавления"
+    override val sortOptionTitle = "По названию"
+    override val sortOptionArtist = "По исполнителю"
+    override val sortOptionDuration = "По длительности"
+    override val sortDirNewestFirst = "Сначала новые"
+    override val sortDirReverse = "Обратный"
+    override val sortDirAscAlpha = "А → Я"
+    override val sortDirDescAlpha = "Я → А"
+    override val sortDirLongestFirst = "Длиннее"
+    override val sortDirShortestFirst = "Короче"
+    override val downloadAllLabel = "Скачать всё"
+    override val cancelDownloadDesc = "Отменить загрузку"
+    override val shuffleLabel = "Перемешать"
+    override val batchDownloadAllAlready = "Все треки уже скачаны"
+    override val batchDownloadCancelled = "Загрузка отменена"
 }
 
 object EnAmplyStrings : AmplyStrings {
@@ -1133,6 +1183,27 @@ object EnAmplyStrings : AmplyStrings {
     override val syncInProgress = "Syncing SoundCloud library…"
     override val transferNotFound = "No tracks found for this link."
     override val transferInvalidJson = "Invalid JSON format."
+    override val clearHistoryDesc = "Clear history"
+    override val clearHistoryConfirmTitle = "Clear listening history?"
+    override val clearHistoryConfirmSub = "Your \"Recently played\" list will be cleared. Listening stats will be kept."
+    override val sortDesc = "Sort"
+    override val sortTitle = "Sort by"
+    override val sortDirectionTitle = "Order"
+    override val sortOptionDateAdded = "Date added"
+    override val sortOptionTitle = "Title"
+    override val sortOptionArtist = "Artist"
+    override val sortOptionDuration = "Duration"
+    override val sortDirNewestFirst = "Newest first"
+    override val sortDirReverse = "Reverse"
+    override val sortDirAscAlpha = "A → Z"
+    override val sortDirDescAlpha = "Z → A"
+    override val sortDirLongestFirst = "Longest first"
+    override val sortDirShortestFirst = "Shortest first"
+    override val downloadAllLabel = "Download all"
+    override val cancelDownloadDesc = "Cancel download"
+    override val shuffleLabel = "Shuffle"
+    override val batchDownloadAllAlready = "All tracks are already downloaded"
+    override val batchDownloadCancelled = "Download cancelled"
 }
 
 fun resolveAmplyStrings(mode: AmplyLanguageMode, locale: Locale = Locale.getDefault()): AmplyStrings =

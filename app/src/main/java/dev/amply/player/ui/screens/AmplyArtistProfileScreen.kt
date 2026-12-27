@@ -434,14 +434,10 @@ fun AmplyArtistProfileScreen(
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
-                                                val statsLine = buildString {
-                                                    if (activeProfile.followersCount > 0) {
-                                                        append(strings.formatFollowersFull(activeProfile.followersCount))
-                                                    }
-                                                    if (activeProfile.trackCount > 0) {
-                                                        if (isNotEmpty()) append(" • ")
-                                                        append(strings.formatTrackCount(activeProfile.trackCount))
-                                                    }
+                                                val statsLine = if (activeProfile.followersCount > 0) {
+                                                    strings.formatFollowersFull(activeProfile.followersCount)
+                                                } else {
+                                                    ""
                                                 }
                                                 if (statsLine.isNotBlank()) {
                                                     Text(
@@ -913,7 +909,6 @@ private fun ArtistPlaylistRow(
     cardBorder: BorderStroke?,
     onClick: () -> Unit
 ) {
-    val strings = dev.amply.player.i18n.LocalAmplyStrings.current
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -953,11 +948,6 @@ private fun ArtistPlaylistRow(
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = strings.formatTrackCount(playlist.trackCount),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

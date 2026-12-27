@@ -77,26 +77,42 @@ fun AmplyArtwork(
     placeholderTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     placeholderContent: (@Composable () -> Unit)? = null
 ) {
-    val context = LocalContext.current
-    val candidates = remember(primaryUrl, fallbackUrl, preferLarge) {
-        buildArtworkCandidates(primaryUrl, fallbackUrl, preferLarge)
-    }
-    var candidateIndex by remember(candidates) { mutableIntStateOf(0) }
-    val activeUrl = candidates.getOrNull(candidateIndex)
-
+    val hasSource = !primaryUrl.isNullOrBlank() || !fallbackUrl.isNullOrBlank()
     Box(
         modifier = modifier.background(placeholderBackground),
         contentAlignment = Alignment.Center
     ) {
+        if (!hasSource) {
+            if (placeholderContent != null) {
+                placeholderContent()
+            } else {
+                Icon(
+                    imageVector = placeholderIcon,
+                    contentDescription = null,
+                    tint = placeholderTint,
+                    modifier = Modifier.size(placeholderIconSize)
+                )
+            }
+            return@Box
+        }
+
+        val appContext = LocalContext.current.applicationContext
+        val candidates = remember(primaryUrl, fallbackUrl, preferLarge) {
+            buildArtworkCandidates(primaryUrl, fallbackUrl, preferLarge)
+        }
+        var candidateIndex by remember(candidates) { mutableIntStateOf(0) }
+        val activeUrl = candidates.getOrNull(candidateIndex)
+
         if (activeUrl != null) {
             val decodeSizePx = if (preferLarge) 720 else 192
-            val request = remember(context, activeUrl, decodeSizePx, preferLarge) {
-                ImageRequest.Builder(context)
+            val request = remember(appContext, activeUrl, decodeSizePx, preferLarge) {
+                ImageRequest.Builder(appContext)
                     .data(activeUrl)
                     .memoryCacheKey(activeUrl)
                     .diskCacheKey(activeUrl)
                     .size(decodeSizePx)
                     .precision(Precision.INEXACT)
+                    .allowHardware(true)
                     .crossfade(if (preferLarge) 180 else 0)
                     .diskCachePolicy(CachePolicy.ENABLED)
                     .memoryCachePolicy(CachePolicy.ENABLED)

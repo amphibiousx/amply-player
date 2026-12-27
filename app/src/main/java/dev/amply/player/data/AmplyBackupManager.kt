@@ -12,14 +12,32 @@ class AmplyBackupManager(
     private val primaryFile: File,
     private val backupFile: File = File(primaryFile.parentFile, "amply_state_backup.json")
 ) {
+    @Volatile
+    private var cachedBackupScore: Int = Int.MIN_VALUE
+
     /**
-     * Checks primary vs backup on start. If primary is missing/empty/corrupt while backup holds
-     * valid user data, restores primary atomically from backup.
+     * Reads [primaryFile] once on startup. Only touches/reads [backupFile] if primary is
+     * missing, empty, corrupt, or contains zero user items while backup holds valid data.
      */
-    fun catchUpOnStart(): Boolean = runCatching {
-        val primaryScore = scoreJsonFile(primaryFile)
-        val backupScore = scoreJsonFile(backupFile)
-        if (primaryScore <= 0 && backupScore > 0) {
+    fun loadPrimaryOrRecover(): String? = runCatching {
+        val primaryText = if (primaryFile.exists() && primaryFile.length() >= 2L) {
+            runCatching { primaryFile.readText() }.getOrNull()
+        } else {
+            null
+        }
+        val primaryScore = primaryText?.let(::scoreJsonString) ?: -1
+        if (primaryScore > 0) {
+            return@runCatching primaryText
+        }
+
+        val backupText = if (backupFile.exists() && backupFile.length() >= 2L) {
+            runCatching { backupFile.readText() }.getOrNull()
+        } else {
+            null
+        }
+        val backupScore = backupText?.let(::scoreJsonString) ?: -1
+        cachedBackupScore = backupScore
+        if (backupScore > 0) {
             Log.w(TAG, "Recovering primary state from backup (primary=$primaryScore, backup=$backupScore)")
             val tmp = File(primaryFile.parentFile, "${primaryFile.name}.tmp")
             backupFile.copyTo(tmp, overwrite = true)
@@ -28,17 +46,18 @@ class AmplyBackupManager(
                 tmp.copyTo(primaryFile, overwrite = true)
                 tmp.delete()
             }
-            return@runCatching true
+            return@runCatching backupText
         }
-        false
-    }.getOrDefault(false)
+        primaryText
+    }.getOrNull()
 
     /**
      * Writes the serialized state JSON atomically to [primaryFile], and updates [backupFile] only
      * if doing so will NOT overwrite a richer non-empty backup with an empty snapshot.
+     * Passing [precomputedScore] avoids re-parsing the full JSON payload on every save.
      */
-    fun writeAtomicWithBackup(jsonText: String) {
-        val newScore = scoreJsonString(jsonText)
+    fun writeAtomicWithBackup(jsonText: String, precomputedScore: Int? = null) {
+        val newScore = precomputedScore ?: scoreJsonString(jsonText)
         val parent = primaryFile.parentFile
         val tmpPrimary = File(parent, "${primaryFile.name}.tmp")
         tmpPrimary.writeText(jsonText)
@@ -48,8 +67,12 @@ class AmplyBackupManager(
             tmpPrimary.delete()
         }
 
-        val existingBackupScore = scoreJsonFile(backupFile)
-        if (newScore > 0 || existingBackupScore == 0) {
+        val existingBackupScore = if (cachedBackupScore != Int.MIN_VALUE) {
+            cachedBackupScore
+        } else {
+            scoreJsonFile(backupFile).also { cachedBackupScore = it }
+        }
+        if (newScore > 0 || existingBackupScore <= 0) {
             val tmpBackup = File(parent, "${backupFile.name}.tmp")
             tmpBackup.writeText(jsonText)
             if (backupFile.exists()) backupFile.delete()
@@ -57,6 +80,7 @@ class AmplyBackupManager(
                 tmpBackup.copyTo(backupFile, overwrite = true)
                 tmpBackup.delete()
             }
+            cachedBackupScore = newScore
         } else {
             Log.w(TAG, "Protected non-empty backup ($existingBackupScore items) from empty overwrite")
         }

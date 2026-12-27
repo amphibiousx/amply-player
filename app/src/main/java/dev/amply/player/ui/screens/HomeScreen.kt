@@ -2,6 +2,7 @@ package dev.amply.player.ui.screens
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -22,6 +23,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,10 +47,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
@@ -57,18 +62,27 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -100,12 +114,18 @@ import androidx.compose.ui.unit.dp
 import dev.amply.player.i18n.AmplyStrings
 import dev.amply.player.i18n.LocalAmplyStrings
 import dev.amply.player.model.SessionStatus
+import dev.amply.player.model.SortConfig
+import dev.amply.player.model.SortDirection
+import dev.amply.player.model.SortScreenType
 import dev.amply.player.model.SoundCloudAlbumSummary
 import dev.amply.player.model.Track
+import dev.amply.player.model.TrackSortOption
 import dev.amply.player.model.UserAlbum
+import dev.amply.player.model.sortTracks
 import dev.amply.player.player.AmplyThemeMode
 import dev.amply.player.player.AmplyUiState
 import dev.amply.player.ui.components.AmplyArtwork
+import dev.amply.player.ui.components.AmplySortBottomSheet
 import dev.amply.player.ui.components.LocalTrackActionHandler
 import dev.amply.player.ui.components.TrackActionHandler
 import dev.amply.player.ui.components.TrackCollectionContext
@@ -156,12 +176,23 @@ fun HomeScreen(
     onPlayTrackInCollection: (String, Track, List<Track>) -> Unit = { _, track, tracks -> onPlayTrack(track, tracks) },
     onHydrateAlbum: (String) -> Unit = {},
     onToggleFollowArtist: (String, String) -> Unit = { _, _ -> },
+    onClearHistory: () -> Unit = {},
+    onUpdateSortConfig: (SortScreenType, SortConfig) -> Unit = { _, _ -> },
+    onShuffleCollection: (String, List<Track>) -> Unit = { _, tracks ->
+        val shuffled = tracks.shuffled()
+        shuffled.firstOrNull()?.let { onPlayTrack(it, shuffled) }
+    },
+    onDownloadAll: (List<Track>) -> Unit = {},
+    onCancelBatchDownload: () -> Unit = {},
+    onDismissBatchDownloadStatus: () -> Unit = {},
     @Suppress("UNUSED_PARAMETER")
     onOpenAccount: () -> Unit = {}
 ) {
     val strings = LocalAmplyStrings.current
     var displayedSection by remember { mutableStateOf(openSection ?: LibrarySection.RECENT) }
     var displayedAlbumId by remember { mutableStateOf(openAlbumId) }
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
+    var activeSortScreen by remember { mutableStateOf<SortScreenType?>(null) }
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -192,11 +223,28 @@ fun HomeScreen(
     val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isOled) 0.16f else 0.24f)
     val sectionShape = RoundedCornerShape(24.dp)
 
+    val favoritesSortConfig = state.sortConfigFor(SortScreenType.FAVORITES)
+    val playlistSortConfig = state.sortConfigFor(SortScreenType.PLAYLIST)
+    val albumSortConfig = state.sortConfigFor(SortScreenType.ALBUM)
+
     val recentTracks = remember(state.recentlyPlayed) {
         state.recentlyPlayed.distinctBy { it.id }
     }
-    val favoriteTracks = remember(state.favoriteTracks) {
-        state.favoriteTracks.distinctBy { it.id }
+    val favoriteTracks = remember(state.favoriteTrackIds, state.allKnownTracks, state.favoriteLikedAt) {
+        sortTracks(
+            tracks = state.favoriteTrackIds.mapNotNull { state.allKnownTracks[it] },
+            config = SortConfig(TrackSortOption.DATE_ADDED, SortDirection.DESC),
+            timestampsMs = state.favoriteLikedAt
+        )
+    }
+    val sortedFavoriteTracks = remember(favoriteTracks, favoritesSortConfig, state.favoriteLikedAt) {
+        if (favoritesSortConfig.option == TrackSortOption.DATE_ADDED &&
+            favoritesSortConfig.direction == SortDirection.DESC
+        ) {
+            favoriteTracks
+        } else {
+            sortTracks(favoriteTracks, favoritesSortConfig, state.favoriteLikedAt)
+        }
     }
     val albums = remember(state.albums) {
         state.albums.distinctBy { it.id }
@@ -276,45 +324,18 @@ fun HomeScreen(
                     icon = Icons.Rounded.History,
                     badgeContainer = MaterialTheme.colorScheme.secondaryContainer,
                     badgeContent = MaterialTheme.colorScheme.onSecondaryContainer,
-                    count = recentTracks.size.takeIf { it > 0 },
                     cardColor = cardColor,
                     cardBorder = cardBorder,
                     shape = sectionShape,
                     onOpen = { openLibrarySection(LibrarySection.RECENT) }
                 ) {
                     if (preview.isEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = strings.emptyRecentPreview,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            val goSearchInteraction = remember { MutableInteractionSource() }
-                            FilledTonalButton(
-                                onClick = onGoToSearch,
-                                interactionSource = goSearchInteraction,
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                                modifier = Modifier.amplyPressScale(goSearchInteraction, 0.96f)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Search,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(text = strings.goToSearch)
-                                }
-                            }
-                        }
+                        Text(
+                            text = strings.emptyRecentPreview,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                        )
                     } else {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             preview.forEachIndexed { index, track ->
@@ -342,7 +363,6 @@ fun HomeScreen(
                     icon = Icons.Rounded.Favorite,
                     badgeContainer = MaterialTheme.colorScheme.secondaryContainer,
                     badgeContent = MaterialTheme.colorScheme.onSecondaryContainer,
-                    count = favoriteTracks.size,
                     cardColor = cardColor,
                     cardBorder = cardBorder,
                     shape = sectionShape,
@@ -360,7 +380,7 @@ fun HomeScreen(
                             preview.forEachIndexed { index, track ->
                                 LibraryPreviewTrackRow(
                                     track = track,
-                                    onClick = { onPlayTrack(track, favoriteTracks) }
+                                    onClick = { onPlayTrackInCollection("favorites", track, favoriteTracks) }
                                 )
                                 if (index < preview.lastIndex) {
                                     HorizontalDivider(
@@ -382,7 +402,6 @@ fun HomeScreen(
                     icon = Icons.AutoMirrored.Rounded.QueueMusic,
                     badgeContainer = MaterialTheme.colorScheme.secondaryContainer,
                     badgeContent = MaterialTheme.colorScheme.onSecondaryContainer,
-                    count = userPlaylists.size.takeIf { it > 0 },
                     cardColor = cardColor,
                     cardBorder = cardBorder,
                     shape = sectionShape,
@@ -460,7 +479,6 @@ fun HomeScreen(
                     icon = Icons.Rounded.Album,
                     badgeContainer = MaterialTheme.colorScheme.secondaryContainer,
                     badgeContent = MaterialTheme.colorScheme.onSecondaryContainer,
-                    count = totalAlbumsCount.takeIf { it > 0 },
                     cardColor = cardColor,
                     cardBorder = cardBorder,
                     shape = sectionShape,
@@ -517,7 +535,6 @@ fun HomeScreen(
                     icon = Icons.Rounded.Person,
                     badgeContainer = MaterialTheme.colorScheme.secondaryContainer,
                     badgeContent = MaterialTheme.colorScheme.onSecondaryContainer,
-                    count = subscriptionArtists.size.takeIf { it > 0 },
                     cardColor = cardColor,
                     cardBorder = cardBorder,
                     shape = sectionShape,
@@ -641,11 +658,6 @@ fun HomeScreen(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
-                            Text(
-                                text = "${offlineTracks.size}",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
                     }
                 }
@@ -659,7 +671,6 @@ fun HomeScreen(
                     icon = Icons.Rounded.CloudUpload,
                     badgeContainer = MaterialTheme.colorScheme.secondaryContainer,
                     badgeContent = MaterialTheme.colorScheme.onSecondaryContainer,
-                    count = uploadedTracks.size.takeIf { it > 0 },
                     cardColor = cardColor,
                     cardBorder = cardBorder,
                     shape = sectionShape,
@@ -736,14 +747,6 @@ fun HomeScreen(
                 .zIndex(1f)
         ) {
             val section = openSection ?: displayedSection
-            val sectionCount = when (section) {
-                LibrarySection.RECENT -> recentTracks.size
-                LibrarySection.FAVORITES -> favoriteTracks.size
-                LibrarySection.PLAYLISTS -> userPlaylists.size
-                LibrarySection.ALBUMS -> totalAlbumsCount
-                LibrarySection.SUBSCRIPTIONS -> subscriptionArtists.size
-                LibrarySection.UPLOADS -> uploadedTracks.size
-            }
             val listState = rememberLazyListState()
             LaunchedEffect(section) {
                 listState.scrollToItem(0)
@@ -824,31 +827,137 @@ fun HomeScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        if (sectionCount > 0) {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (section == LibrarySection.FAVORITES) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                        if (section == LibrarySection.RECENT && recentTracks.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showClearHistoryDialog = true
                                 }
                             ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                                ) {
-                                    Text(
-                                        text = "$sectionCount",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (section == LibrarySection.FAVORITES) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        textAlign = TextAlign.Center
-                                    )
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = strings.clearHistoryDesc,
+                                    tint = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
+                        }
+                        if (section == LibrarySection.FAVORITES && favoriteTracks.isNotEmpty()) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val downloadInteraction = remember { MutableInteractionSource() }
+                                val downloadPressed by downloadInteraction.collectIsPressedAsState()
+                                val downloadContainer by animateColorAsState(
+                                    targetValue = if (downloadPressed) {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    animationSpec = tween(durationMillis = 160),
+                                    label = "fav_download_container"
+                                )
+                                val dlTooltip = if (state.isBatchDownloading) {
+                                    strings.cancelDownloadDesc
+                                } else {
+                                    strings.downloadAllLabel
                                 }
+                                AmplyTooltipIconButton(
+                                    tooltipText = dlTooltip,
+                                    contentDescription = dlTooltip,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (state.isBatchDownloading) {
+                                            onCancelBatchDownload()
+                                        } else {
+                                            onDownloadAll(sortedFavoriteTracks)
+                                        }
+                                    },
+                                    icon = if (state.isBatchDownloading) {
+                                        Icons.Rounded.Close
+                                    } else {
+                                        Icons.Rounded.Download
+                                    },
+                                    containerColor = downloadContainer,
+                                    contentColor = MaterialTheme.colorScheme.onBackground,
+                                    buttonSize = 40.dp,
+                                    iconSize = 21.dp,
+                                    interactionSource = downloadInteraction,
+                                    iconContent = if (state.isBatchDownloading) {
+                                        {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(28.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = strings.cancelDownloadDesc,
+                                                    tint = MaterialTheme.colorScheme.onBackground,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    }
+                                )
+
+                                val shuffleInteraction = remember { MutableInteractionSource() }
+                                val shufflePressed by shuffleInteraction.collectIsPressedAsState()
+                                val isFavoritesShuffleActive = state.isShuffleEnabled && state.activeCollectionId == "favorites"
+                                val shuffleLit = shufflePressed || isFavoritesShuffleActive
+                                val shuffleContainer by animateColorAsState(
+                                    targetValue = if (shuffleLit) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    animationSpec = tween(durationMillis = 200),
+                                    label = "fav_shuffle_container"
+                                )
+                                val shuffleContent by animateColorAsState(
+                                    targetValue = if (shuffleLit) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onBackground
+                                    },
+                                    animationSpec = tween(durationMillis = 200),
+                                    label = "fav_shuffle_content"
+                                )
+                                AmplyTooltipIconButton(
+                                    tooltipText = if (isFavoritesShuffleActive) strings.shuffleOnDesc else strings.shuffleOffDesc,
+                                    contentDescription = if (isFavoritesShuffleActive) strings.shuffleOnDesc else strings.shuffleOffDesc,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onShuffleCollection("favorites", sortedFavoriteTracks)
+                                    },
+                                    icon = Icons.Rounded.Shuffle,
+                                    containerColor = shuffleContainer,
+                                    contentColor = shuffleContent,
+                                    buttonSize = 40.dp,
+                                    iconSize = 21.dp,
+                                    interactionSource = shuffleInteraction
+                                )
+
+                                AmplyTooltipIconButton(
+                                    tooltipText = strings.sortDesc,
+                                    contentDescription = strings.sortDesc,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        activeSortScreen = SortScreenType.FAVORITES
+                                    },
+                                    icon = Icons.AutoMirrored.Rounded.Sort,
+                                    containerColor = Color.Transparent,
+                                    contentColor = if (favoritesSortConfig != SortConfig()) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onBackground
+                                    },
+                                    buttonSize = 40.dp,
+                                    iconSize = 21.dp
+                                )
                             }
                         }
                         val showHeaderCreate = when (section) {
@@ -903,16 +1012,53 @@ fun HomeScreen(
                             LibrarySection.RECENT -> {
                                 if (recentTracks.isEmpty()) {
                                     item(key = "full_recent_empty") {
-                                        SectionEmptyCard(
-                                            icon = Icons.Rounded.History,
-                                            title = strings.emptyRecentTitle,
-                                            subtitle = strings.emptyRecentSub,
-                                            cardColor = cardColor,
-                                            cardBorder = cardBorder,
+                                        Surface(
                                             shape = sectionShape,
-                                            actionLabel = strings.goToSearch,
-                                            onAction = onGoToSearch
-                                        )
+                                            color = cardColor,
+                                            border = cardBorder,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 18.dp, vertical = 18.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                            ) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                                                    modifier = Modifier.size(40.dp)
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.History,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
+                                                    }
+                                                }
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    Text(
+                                                        text = strings.emptyRecentTitle,
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                    Text(
+                                                        text = strings.emptyRecentSub,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 } else {
                                     itemsIndexed(
@@ -954,7 +1100,7 @@ fun HomeScreen(
                             }
 
                             LibrarySection.FAVORITES -> {
-                                if (favoriteTracks.isEmpty()) {
+                                if (sortedFavoriteTracks.isEmpty()) {
                                     item(key = "full_favs_empty") {
                                         SectionEmptyCard(
                                             icon = Icons.Rounded.Favorite,
@@ -966,13 +1112,109 @@ fun HomeScreen(
                                         )
                                     }
                                 } else {
+                                    if (state.isBatchDownloading || state.batchDownloadStatus != null) {
+                                        item(key = "full_favs_download_status") {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp)
+                                                    .padding(bottom = 10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                AnimatedVisibility(visible = state.isBatchDownloading) {
+                                                    val total = state.batchDownloadTotal.coerceAtLeast(1)
+                                                    val done = state.batchDownloadCompleted.coerceIn(0, total)
+                                                    Surface(
+                                                        shape = RoundedCornerShape(18.dp),
+                                                        color = cardColor,
+                                                        border = BorderStroke(
+                                                            0.75.dp,
+                                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.14f)
+                                                        ),
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Column(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.fillMaxWidth(),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.SpaceBetween
+                                                            ) {
+                                                                Text(
+                                                                    text = strings.batchDownloadProgress(done, total),
+                                                                    style = MaterialTheme.typography.labelLarge,
+                                                                    fontWeight = FontWeight.Medium,
+                                                                    color = MaterialTheme.colorScheme.onSurface
+                                                                )
+                                                                Text(
+                                                                    text = "${(done * 100) / total}%",
+                                                                    style = MaterialTheme.typography.labelMedium,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                                )
+                                                            }
+                                                            LinearProgressIndicator(
+                                                                progress = { done.toFloat() / total.toFloat() },
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .height(5.dp)
+                                                                    .clip(CircleShape)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+
+                                                AnimatedVisibility(visible = !state.isBatchDownloading && state.batchDownloadStatus != null) {
+                                                    val statusText = state.batchDownloadStatus.orEmpty()
+                                                    Surface(
+                                                        shape = RoundedCornerShape(18.dp),
+                                                        color = cardColor,
+                                                        border = BorderStroke(
+                                                            0.75.dp,
+                                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.14f)
+                                                        ),
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.SpaceBetween
+                                                        ) {
+                                                            Text(
+                                                                text = statusText,
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                            IconButton(
+                                                                onClick = onDismissBatchDownloadStatus,
+                                                                modifier = Modifier.size(30.dp)
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.Close,
+                                                                    contentDescription = strings.close,
+                                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    modifier = Modifier.size(16.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                     itemsIndexed(
-                                        items = favoriteTracks,
+                                        items = sortedFavoriteTracks,
                                         key = { _, track -> "full_fav_${track.id}" },
                                         contentType = { _, _ -> "track_row" }
                                     ) { index, track ->
                                         Surface(
-                                            shape = groupedCardShape(index, favoriteTracks.size, 24.dp),
+                                            shape = groupedCardShape(index, sortedFavoriteTracks.size, 24.dp),
                                             color = cardColor,
                                             border = cardBorder,
                                             modifier = Modifier
@@ -985,12 +1227,12 @@ fun HomeScreen(
                                                     track = track,
                                                     isLiked = true,
                                                     isCurrent = state.currentTrack?.id == track.id,
-                                                    onClick = { onPlayTrack(track, favoriteTracks) },
+                                                    onClick = { onPlayTrackInCollection("favorites", track, sortedFavoriteTracks) },
                                                     onToggleLike = { onToggleLike(track) },
                                                     isDownloading = track.id == state.downloadingTrackId,
                                                     isDownloaded = track.id in state.downloadedTrackIds
                                                 )
-                                                if (index < favoriteTracks.lastIndex) {
+                                                if (index < sortedFavoriteTracks.lastIndex) {
                                                     HorizontalDivider(
                                                         modifier = Modifier.padding(horizontal = 16.dp),
                                                         color = dividerColor
@@ -1092,20 +1334,16 @@ fun HomeScreen(
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
-                                                    val subtitle = buildString {
-                                                        append(strings.formatTrackCount(album.trackIds.size))
-                                                        if (album.description.isNotBlank()) {
-                                                            append(" • ")
-                                                            append(album.description.trim())
-                                                        }
+                                                    val subtitle = album.description.trim()
+                                                    if (subtitle.isNotEmpty()) {
+                                                        Text(
+                                                            text = subtitle,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
                                                     }
-                                                    Text(
-                                                        text = subtitle,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
                                                 }
                                                 IconButton(
                                                     onClick = { onOpenAlbumMenu(album) },
@@ -1194,20 +1432,16 @@ fun HomeScreen(
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
-                                                    val meta = buildString {
-                                                        append(strings.formatTrackCount(localAlb.trackIds.size))
-                                                        if (localAlb.description.isNotBlank()) {
-                                                            append(" • ")
-                                                            append(localAlb.description.trim())
-                                                        }
+                                                    val meta = localAlb.description.trim()
+                                                    if (meta.isNotEmpty()) {
+                                                        Text(
+                                                            text = meta,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
                                                     }
-                                                    Text(
-                                                        text = meta,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
                                                 }
                                                 IconButton(
                                                     onClick = { onOpenAlbumMenu(localAlb) },
@@ -1267,20 +1501,16 @@ fun HomeScreen(
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
-                                                    val meta = buildString {
-                                                        if (scAlbum.artist.isNotBlank()) {
-                                                            append(scAlbum.artist)
-                                                            append(" • ")
-                                                        }
-                                                        append(strings.formatTrackCount(scAlbum.trackCount.coerceAtLeast(scAlbum.trackIds.size)))
+                                                    val meta = scAlbum.artist.trim()
+                                                    if (meta.isNotEmpty()) {
+                                                        Text(
+                                                            text = meta,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
                                                     }
-                                                    Text(
-                                                        text = meta,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
                                                 }
                                             }
                                         }
@@ -1305,7 +1535,7 @@ fun HomeScreen(
                                 } else {
                                     items(
                                         items = subscriptionRows,
-                                        key = { row -> "full_sub_row_${row.joinToString("_")}" },
+                                        key = { row -> "full_sub_row_${row.joinToString("\u001F")}" },
                                         contentType = { "subscription_row" }
                                     ) { rowArtists ->
                                         Row(
@@ -1562,11 +1792,32 @@ fun HomeScreen(
                         description = sa.description.ifBlank { sa.artist },
                         trackIds = sa.trackIds,
                         soundCloudPlaylistId = sa.id,
-                        artworkUrl = sa.artworkUrl
+                        isAlbum = true,
+                        artworkUrl = sa.artworkUrl,
+                        trackAddedAt = sa.trackAddedAt
                     )
                 }
-            val playlistTracks = remember(activeAlbum, state.allKnownTracks) {
+            val isAlbumCollection = isScAlbum || activeAlbum?.isAlbum == true
+            val collectionSortType = if (isAlbumCollection) SortScreenType.ALBUM else SortScreenType.PLAYLIST
+            val collectionSortConfig = if (isAlbumCollection) albumSortConfig else playlistSortConfig
+            val rawPlaylistTracks = remember(activeAlbum?.id, activeAlbum?.trackIds, state.allKnownTracks) {
                 activeAlbum?.trackIds.orEmpty().mapNotNull { state.allKnownTracks[it] }.distinctBy { it.id }
+            }
+            val playlistTracks = remember(rawPlaylistTracks, collectionSortConfig, activeAlbum?.trackAddedAt) {
+                val timestamps = activeAlbum?.trackAddedAt.orEmpty()
+                val effectiveTimestamps = if (rawPlaylistTracks.all { it.id in timestamps }) {
+                    timestamps
+                } else {
+                    buildMap<String, Long> {
+                        putAll(timestamps)
+                        rawPlaylistTracks.forEachIndexed { idx, track ->
+                            if (track.id !in this) {
+                                put(track.id, (rawPlaylistTracks.size - idx).toLong().coerceAtLeast(1L))
+                            }
+                        }
+                    }
+                }
+                sortTracks(rawPlaylistTracks, collectionSortConfig, effectiveTimestamps)
             }
             var playlistSearchQuery by remember(activeAlbumId) { mutableStateOf("") }
             val playlistQueryTrimmed = playlistSearchQuery.trim()
@@ -1660,6 +1911,24 @@ fun HomeScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        if (activeAlbum != null && playlistTracks.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    activeSortScreen = collectionSortType
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Sort,
+                                    contentDescription = strings.sortDesc,
+                                    tint = if (collectionSortConfig != SortConfig()) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onBackground
+                                    }
+                                )
+                            }
+                        }
                         val deletableAlbum = activeAlbum?.takeIf { alb -> state.albums.any { it.id == alb.id } }
                         if (deletableAlbum != null) {
                             IconButton(onClick = { onOpenAlbumMenu(deletableAlbum) }) {
@@ -1676,7 +1945,6 @@ fun HomeScreen(
                         }
                     }
 
-                    val isAlbumCollection = isScAlbum || activeAlbum?.isAlbum == true
                     val isEditableLocalCollection = activeAlbum != null && !isScAlbum && state.albums.any { it.id == activeAlbum.id }
                     val baseTrackActions = LocalTrackActionHandler.current
                     val collectionTrackActions = remember(baseTrackActions, activeAlbum, isEditableLocalCollection) {
@@ -1780,17 +2048,13 @@ fun HomeScreen(
                                                     maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
-                                                val meta = buildString {
-                                                    append(strings.formatTrackCount(playlistTracks.size.coerceAtLeast(activeAlbum.trackIds.size)))
-                                                    if (!activeAlbum.soundCloudPlaylistId.isNullOrBlank()) {
-                                                        append(" • SoundCloud")
-                                                    }
+                                                if (!activeAlbum.soundCloudPlaylistId.isNullOrBlank()) {
+                                                    Text(
+                                                        text = "SoundCloud",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
                                                 }
-                                                Text(
-                                                    text = meta,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
                                                 if (activeAlbum.description.isNotBlank()) {
                                                     Text(
                                                         text = activeAlbum.description,
@@ -1808,41 +2072,66 @@ fun HomeScreen(
                                                     state.currentTrack?.let { cur -> playlistTracks.any { it.id == cur.id } } == true
                                             val isThisCollectionPlaying = isThisCollectionActive && state.isPlaying
                                             val playBtnInteraction = remember { MutableInteractionSource() }
-                                            Button(
-                                                onClick = { onToggleCollectionPlayback(activeAlbum.id, playlistTracks) },
-                                                interactionSource = playBtnInteraction,
-                                                shape = CircleShape,
-                                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .amplyPressScale(playBtnInteraction, 0.965f)
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                AnimatedContent(
-                                                    targetState = isThisCollectionPlaying,
-                                                    transitionSpec = {
-                                                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.92f, animationSpec = tween(180)))
-                                                            .togetherWith(
-                                                                fadeOut(tween(120)) + scaleOut(targetScale = 0.92f, animationSpec = tween(120))
+                                                Button(
+                                                    onClick = { onToggleCollectionPlayback(activeAlbum.id, playlistTracks) },
+                                                    interactionSource = playBtnInteraction,
+                                                    shape = CircleShape,
+                                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(48.dp)
+                                                        .amplyPressScale(playBtnInteraction, 0.965f)
+                                                ) {
+                                                    AnimatedContent(
+                                                        targetState = isThisCollectionPlaying,
+                                                        transitionSpec = {
+                                                            (fadeIn(tween(180)) + scaleIn(initialScale = 0.92f, animationSpec = tween(180)))
+                                                                .togetherWith(
+                                                                    fadeOut(tween(120)) + scaleOut(targetScale = 0.92f, animationSpec = tween(120))
+                                                                )
+                                                        },
+                                                        label = "collection_play_toggle"
+                                                    ) { playing ->
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(20.dp)
                                                             )
-                                                    },
-                                                    label = "collection_play_toggle"
-                                                ) { playing ->
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(20.dp)
-                                                        )
-                                                        Text(
-                                                            text = if (playing) strings.pauseLabel else strings.listen,
-                                                            maxLines = 1,
-                                                            textAlign = TextAlign.Center
-                                                        )
+                                                            Text(
+                                                                text = if (playing) strings.pauseLabel else strings.listen,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                textAlign = TextAlign.Center
+                                                            )
+                                                        }
                                                     }
                                                 }
+                                                AmplyTooltipIconButton(
+                                                    tooltipText = strings.shuffleLabel,
+                                                    contentDescription = strings.shuffleLabel,
+                                                    onClick = {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        onShuffleCollection(activeAlbum.id, playlistTracks)
+                                                    },
+                                                    icon = Icons.Rounded.Shuffle,
+                                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    border = BorderStroke(
+                                                        0.75.dp,
+                                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.16f)
+                                                    ),
+                                                    buttonSize = 48.dp,
+                                                    iconSize = 21.dp
+                                                )
                                             }
                                         }
                                     }
@@ -2034,6 +2323,127 @@ fun HomeScreen(
                 }
             }
         }
+
+        if (showClearHistoryDialog) {
+            AlertDialog(
+                onDismissRequest = { showClearHistoryDialog = false },
+                shape = RoundedCornerShape(28.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                title = {
+                    Text(
+                        text = strings.clearHistoryConfirmTitle,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Text(
+                        text = strings.clearHistoryConfirmSub,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                dismissButton = {
+                    TextButton(onClick = { showClearHistoryDialog = false }) {
+                        Text(strings.cancel)
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        onClick = {
+                            showClearHistoryDialog = false
+                            onClearHistory()
+                        }
+                    ) {
+                        Text(strings.clear)
+                    }
+                }
+            )
+        }
+
+        val currentSortTarget = activeSortScreen
+        if (currentSortTarget != null) {
+            val sortScreenLabel = when (currentSortTarget) {
+                SortScreenType.FAVORITES -> strings.sectionFavorites
+                SortScreenType.HISTORY -> strings.sectionRecent
+                SortScreenType.PLAYLIST -> strings.sectionPlaylists
+                SortScreenType.ALBUM -> strings.sectionAlbums
+            }
+            AmplySortBottomSheet(
+                visible = true,
+                screenLabel = sortScreenLabel,
+                config = state.sortConfigFor(currentSortTarget),
+                onConfigChange = { nextConfig ->
+                    onUpdateSortConfig(currentSortTarget, nextConfig)
+                },
+                onDismiss = { activeSortScreen = null }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AmplyTooltipIconButton(
+    tooltipText: String,
+    contentDescription: String,
+    onClick: () -> Unit,
+    icon: ImageVector,
+    containerColor: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+    buttonSize: androidx.compose.ui.unit.Dp = 40.dp,
+    iconSize: androidx.compose.ui.unit.Dp = 20.dp,
+    border: BorderStroke? = null,
+    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+    iconContent: (@Composable () -> Unit)? = null
+) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = {
+            PlainTooltip(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(
+                    text = tooltipText,
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+        },
+        state = rememberTooltipState(),
+        modifier = modifier
+    ) {
+        Surface(
+            onClick = onClick,
+            interactionSource = interactionSource,
+            shape = CircleShape,
+            color = containerColor,
+            contentColor = contentColor,
+            border = border,
+            modifier = Modifier
+                .size(buttonSize)
+                .amplyPressScale(interactionSource, 0.92f)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                if (iconContent != null) {
+                    iconContent()
+                } else {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = contentDescription,
+                        tint = contentColor,
+                        modifier = Modifier.size(iconSize)
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -2043,7 +2453,6 @@ private fun LibrarySectionTile(
     icon: ImageVector,
     badgeContainer: Color,
     badgeContent: Color,
-    count: Int?,
     cardColor: Color,
     cardBorder: BorderStroke?,
     shape: RoundedCornerShape,
@@ -2091,25 +2500,6 @@ private fun LibrarySectionTile(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            if (count != null) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = "$count",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
-            }
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = LocalAmplyStrings.current.openSectionDesc(title),
@@ -2310,13 +2700,6 @@ private fun LibraryPreviewAlbumRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = strings.formatTrackCount(album.trackIds.size),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
         if (showMenuIcon && onMenuClick != null) {
             IconButton(
@@ -2343,7 +2726,6 @@ private fun LibraryPreviewSoundCloudAlbumRow(
     album: SoundCloudAlbumSummary,
     onClick: () -> Unit
 ) {
-    val strings = LocalAmplyStrings.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2376,20 +2758,16 @@ private fun LibraryPreviewSoundCloudAlbumRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            val meta = buildString {
-                if (album.artist.isNotBlank()) {
-                    append(album.artist)
-                    append(" • ")
-                }
-                append(strings.formatTrackCount(album.trackCount.coerceAtLeast(album.trackIds.size)))
+            val meta = album.artist.trim()
+            if (meta.isNotEmpty()) {
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            Text(
-                text = meta,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }

@@ -506,16 +506,13 @@ fun AmplyPlaylistPickerSheet(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        val sourceLabel = if (!album.soundCloudPlaylistId.isNullOrBlank()) {
-                                            "SoundCloud • ${strings.formatTrackCount(album.trackIds.size)}"
-                                        } else {
-                                            strings.formatTrackCount(album.trackIds.size)
+                                        if (!album.soundCloudPlaylistId.isNullOrBlank()) {
+                                            Text(
+                                                text = "SoundCloud",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
-                                        Text(
-                                            text = sourceLabel,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
                                     }
                                     if (alreadyIn) {
                                         Icon(
@@ -838,13 +835,6 @@ fun AmplyCollectionActionsSheet(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = strings.formatTrackCount(album.trackIds.size),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )

@@ -2,28 +2,28 @@
 
 ## 0.2.0-beta.1
 
-### Новое:
-- Новая иконка приложения на чистом чёрном фоне (`#000000`)
-- Очистка истории в «Недавно звучало» через иконку корзины и диалог подтверждения (статистика прослушиваний сохраняется)
-- Сортировка через Material 3 `ModalBottomSheet` в «Избранном», плейлистах и альбомах: по дате добавления, названию, исполнителю и длительности с переключением направления
-- Пакетное скачивание всего избранного с полосой прогресса и отменой
-- Убраны все счётчики треков и лишние текстовые плашки на Главной, в «Избранном», «Недавно звучало», плейлистах, альбомах, поиске, меню трека и профиле артиста
-- В top bar «Избранного» вынесены минималистичные иконки скачивания, Shuffle и сортировки — без строки «По дате добавления ↓»; круглая кнопка перемешивания рядом с «Слушать» в плейлистах и альбомах
-- В пустом состоянии «Недавно звучало» оставлены только иконка истории и короткий текст без кнопки перехода к поиску
-- Почищена русская локализация: «Перемешать» вместо «Shuffle», «Без пауз» без английского суффикса, переведены `contentDescription` и tooltip-подсказки
+### Added
+- New app icon on a pure black background (`#000000`)
+- History clearing in *Recently played* via a trash icon and confirmation dialog (listening stats are preserved)
+- Material 3 `ModalBottomSheet` sorting in Likes, playlists, and albums: by date added, title, artist, and duration with direction toggling
+- Batch downloading of all liked tracks with a progress bar and cancellation
+- Removed track counters and extra text chips across Home, Likes, Recently played, playlists, albums, search, track menus, and artist profiles
+- Moved minimalist download, shuffle, and sort icons into the Likes top bar (removing the "Added date ↓" row); added a round shuffle button next to "Play" in playlists and albums
+- Simplified the empty state in *Recently played* to only a history icon and short copy without a search shortcut
+- Cleaned up Russian localization: "Перемешать" instead of "Shuffle", "Без пауз" without an English suffix, and translated `contentDescription` and tooltip labels
 
-### Плеер / библиотека / логика:
-- LIFO-порядок добавления: сохраняются метки времени `likedAt` для избранного и `addedAt` для плейлистов и альбомов — новые треки всегда сверху, смена направления не перезаписывает метки
-- Раздельный `SortConfig` по типам экранов (избранное, история, плейлисты, альбомы) с сохранением между перезапусками в `SharedPreferences` (`AmplyStorage`)
-- Полноценный toggle для Shuffle: повторное нажатие отключает перемешивание и возвращает исходный порядок хвоста очереди без прерывания трека; состояние синхронизировано с очередью и полноэкранным плеером
-- Отмена пакетного скачивания работает сразу во время загрузки потока (с защитой от гонки при быстром перезапуске)
-- По мелочи: миграция старых записей без меток времени и правки выравнивания в пустых состояниях и карточках
+### Player, Library & Logic
+- LIFO ordering: stores `likedAt` timestamps for likes and `addedAt` for playlists and albums so new tracks stay on top without overwriting timestamps when toggling direction
+- Per-screen `SortConfig` (likes, history, playlists, albums) persisted across restarts in `SharedPreferences` (`AmplyStorage`)
+- Full shuffle toggle: toggling off restores the original queue tail order without interrupting playback, synced across the queue and full-screen player
+- Batch download cancellation takes effect immediately during stream downloads (with race protection on quick restarts)
+- Misc: migration for legacy entries without timestamps and alignment fixes in empty states and cards
 
-### Производительность и сборка:
-- Холодный старт и сохранение: одно чтение `amply_state.json` вместо тройного парсинга, кэширование оценки бэкапа и debounce (150 мс) для фоновых записей состояния
-- Меньше лишних сортировок и перерисовок: стабильные ключи `remember` для избранного и коллекций, пропуск повторной сортировки по умолчанию, `applicationContext` и `allowHardware(true)` в Coil, ранний выход для пустых обложек
-- Освобождение предыдущего `MediaController` при переподключении и очистка ссылок в `onCleared()`
-- Включены R8 (`isMinifyEnabled = true`) и `isShrinkResources = true` для release с точечными keep-правилами — universal release APK уменьшился до 2.94 МБ
-- Версия `0.2.0-beta.1` (`versionCode = 13`), `android:roundIcon` привязан к `@mipmap/ic_launcher_round`, единый universal APK (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`)
+### Performance & Build
+- Cold start and persistence: single `amply_state.json` read instead of triple parsing, cached backup size estimation, and 150 ms debounced background writes
+- Fewer redundant sorts and recompositions: stable `remember` keys for likes and collections, skipping default re-sorting, `applicationContext` and `allowHardware(true)` in Coil, and early exit for empty artwork
+- Releasing the previous `MediaController` on reconnect and clearing references in `onCleared()`
+- Enabled R8 (`isMinifyEnabled = true`) and `isShrinkResources = true` for release builds with targeted keep rules — universal release APK reduced to 2.94 MB
+- Version `0.2.0-beta.1` (`versionCode = 13`), `android:roundIcon` bound to `@mipmap/ic_launcher_round`, single universal APK (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`)
 
-Это всё ещё бета, так что возможны мелкие шероховатости — особенно прошу погонять свежую R8-сборку на реальных устройствах и присылать баги. Дальше сфокусируюсь на стабильности воспроизведения, полировке мелочей и подготовке к первому стабильному релизу.
+This is still a beta, so minor rough edges are expected — please test the R8 build on real devices and report bugs. Next up: playback stability, small polish, and preparing for the first stable release.

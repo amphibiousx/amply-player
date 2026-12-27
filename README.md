@@ -1,16 +1,13 @@
 <div align="center">
 
-<img src="assets/icon.png" width="112" alt="Amply" />
+<!-- <img src="assets/icon.png" width="112" alt="Amply" /> -->
 
 # Amply
 
 Experimental third-party SoundCloud client for Android with clean Material Design.  
 No ads · No telemetry · No account required
 
-[![Android](https://img.shields.io/badge/Android-8.0%2B-222?style=flat-square)](https://github.com/amphibiousx/amply-player/releases)
-[![Kotlin](https://img.shields.io/badge/Kotlin-2.0-222?style=flat-square)](https://github.com/amphibiousx/amply-player)
-[![License](https://img.shields.io/badge/License-GPL--3.0-222?style=flat-square)](LICENSE)
-[![Release](https://img.shields.io/badge/Release-v0.2.0--beta.1-222?style=flat-square)](https://github.com/amphibiousx/amply-player/releases)
+`Android 8.0+` · `Kotlin` · `GPL-3.0` · `v0.2.0-beta.1`
 
 </div>
 

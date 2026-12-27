@@ -1,31 +1,43 @@
+<div align="center">
+
+<img src="assets/icon.png" width="112" alt="Amply" />
+
 # Amply
 
-Amply is an experimental third-party SoundCloud client for Android featuring a clean Material Design and released under the GPL-3.0 license. No ads. No telemetry. No account required. Supports guest mode and embedded browser sign-in.
+Experimental third-party SoundCloud client for Android with clean Material Design.  
+No ads · No telemetry · No account required
 
-`v0.2.0-beta.1` · `Android 8.0+ (minSdk 26)` · `~3 MB universal APK`
+[![Android](https://img.shields.io/badge/Android-8.0%2B-222?style=flat-square)](https://github.com/amphibiousx/amply-player/releases)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.0-222?style=flat-square)](https://github.com/amphibiousx/amply-player)
+[![License](https://img.shields.io/badge/License-GPL--3.0-222?style=flat-square)](LICENSE)
+[![Release](https://img.shields.io/badge/Release-v0.2.0--beta.1-222?style=flat-square)](https://github.com/amphibiousx/amply-player/releases)
+
+</div>
+
+---
 
 ## Screenshots
 
 <p align="center">
-  <img src="assets/Screenshot_20261227-191535.png" width="24%" alt="Home" />
-  <img src="assets/Screenshot_20261227-191542.png" width="24%" alt="Now Playing" />
-  <img src="assets/Screenshot_20261227-191549.png" width="24%" alt="Settings" />
+  <img src="assets/Screenshot_20261227-191535.png" width="31%" alt="Home" />
+  <img src="assets/Screenshot_20261227-191542.png" width="31%" alt="Now Playing" />
+  <img src="assets/Screenshot_20261227-191549.png" width="31%" alt="Settings" />
 </p>
+
+---
 
 ## Features
 
-- **Cloud sync (read-only beta):** imports your profile, likes, playlists, albums, uploads, and followings. Changes stay local in this beta.
-- **Playback:** background listening, gapless, crossfade, pause between tracks, repeat, shuffle, and auto-mix.
-- **Library & search:** sorting, local playlists and albums, artist profiles, search by tracks, artists, and playlists.
-- **Downloads:** download single tracks or all likes to `Downloads/Amply` with progress and cancel.
-- **Stats & history:** listening time, genres, and top artists; clearing *Recently played* does not reset stats.
+- **Cloud sync (read-only beta):** profile, likes, playlists, albums, uploads, and followings; local edits in this beta.
+- **Playback:** background listening, gapless, crossfade, track delay, repeat, shuffle, auto-mix.
+- **Library & search:** sorting, local playlists and albums, artist profiles, search.
+- **Downloads:** single and batch download to `Downloads/Amply` with progress and cancel.
+- **Stats & history:** listening time, genres, top artists; clearing *Recently played* keeps stats.
 - **Appearance:** OLED/monochrome mode, dynamic colors, RU/EN.
+
+---
 
 ## Links
 
-- **Releases:** https://github.com/amphibiousx/amply-player/releases
-- **Telegram:** https://t.me/amplydev
-
-## License
-
-GPL-3.0 — see `LICENSE`.
+- [Releases](https://github.com/amphibiousx/amply-player/releases)
+- [Telegram](https://t.me/amplydev)

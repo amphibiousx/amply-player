@@ -1,43 +1,31 @@
 # Amply
 
-Amply is an experimental third-party SoundCloud client for Android featuring a clean Material Design and released under the GPL-3.0 license.
+Amply is an experimental third-party SoundCloud client for Android featuring a clean Material Design and released under the GPL-3.0 license. No ads. No telemetry. No account required. Supports guest mode and embedded browser sign-in.
 
-## Status / Beta Notice
+`v0.2.0-beta.1` · `Android 8.0+ (minSdk 26)` · `~3 MB universal APK`
 
-- Current version: `0.2.0-beta.1` (early public beta).
-- Independent third-party project — not affiliated with or endorsed by SoundCloud.
-- Because the app relies on unofficial endpoints and direct host access, network/DNS issues, temporary unavailability, and bugs may occur.
+## Screenshots
 
-## Highlights
+<p align="center">
+  <img src="assets/6480.png" width="30%" alt="Home" />
+  <img src="assets/6481.png" width="30%" alt="Now Playing" />
+  <img src="assets/6482.png" width="30%" alt="Settings" />
+</p>
 
-- **Material Design 3:** Clean edge-to-edge interface with dynamic Material You colors, theme presets, and Inter typography.
-- **Dark & OLED UI:** Pure black OLED monochrome theme alongside neutral tonal surfaces with soft borders and dividers.
-- **Playback & Library:** Background playback via Media3, crossfade and track delay controls, local playlists and albums, artist profiles, downloads, and caching with offline fallback.
-- **Listening Stats:** Period switcher (Week, Month, Year, All time), verified listen tracking, top genres, and top artists.
+## Features
 
-## Official Sources
+- **Cloud Sync (read-only beta):** imports profile, likes, playlists, albums, uploads, and followings from SoundCloud. Local edits stay on the device.
+- **Playback:** Media3 / ExoPlayer background playback, gapless, crossfade, track delay, repeat (`Off` / `2x` / `∞`), shuffle with queue restoration, and auto-mix.
+- **Library & Search:** sorting via `ModalBottomSheet` with LIFO ordering, search (tracks, artists, playlists), artist profiles, local playlists and albums.
+- **Downloads:** single and batch download of liked tracks to `Downloads/Amply` with progress and cancel.
+- **Stats & History:** listening time, track counts, genres, and top artists; clearing *Recently played* preserves stats.
+- **UI:** Material 3, monochrome/OLED theme, dynamic colors, RU/EN localization.
 
-- **GitHub Releases:** [github.com/amphibiousx/amply-player](https://github.com/amphibiousx/amply-player)
-- **Telegram:** [t.me/amplydev](https://t.me/amplydev)
+## Links
 
-### Build from Source
-
-Requires Android Studio (Android SDK 35, `minSdk 26`, JDK 17+) and Gradle:
-
-```bash
-./gradlew :app:assembleDebug
-./gradlew :app:assembleRelease
-```
-
-On Windows PowerShell:
-
-```powershell
-.\gradlew.bat :app:assembleDebug
-.\gradlew.bat :app:assembleRelease
-```
-
-Output APKs are placed in `app/build/outputs/apk/debug/` and `app/build/outputs/apk/release/`.
+- **Releases:** https://github.com/amphibiousx/amply-player/releases
+- **Telegram:** https://t.me/amplydev
 
 ## License
 
-Released under the **GPL-3.0** license. See the `LICENSE` file for full license text.
+GPL-3.0 — see `LICENSE`.

@@ -31,6 +31,17 @@ Download the APK from [GitHub Releases](https://github.com/amphibiousx/amply-pla
 - Listening stats across week, month, year, and all-time
 - Dark and true-black OLED themes, floating dock with swipe gestures, squiggly seek bar, and RU/EN localization
 
+## Bugs & Feedback
+
+Found a bug? Open an issue on GitHub or message in [Telegram](https://t.me/amplydev). Including a bit of context makes it much easier to track down:
+
+- app version (e.g. `0.3.0-beta`)
+- your device model and Android/firmware version
+- what you did, what you expected, and what happened instead
+- a link to the track, playlist, or profile, if it only happens on one item
+
+Amply is a solo project, so feedback and contributions really help keep it moving — feel free to report issues, improve translations, or open a PR.
+
 ## Links
 
 - [Releases](https://github.com/amphibiousx/amply-player/releases)

@@ -1,26 +1,35 @@
-# Amply
-
-Amply is an experimental third-party SoundCloud client for Android featuring a clean Material Design and released under the GPL-3.0 license.
-
-`0.3.0-beta` (`versionCode = 14`)
+<h1 align="center">Amply</h1>
 
 <p align="center">
-  <img src="assets/1.png" width="30%" alt="Home screen" />
-  <img src="assets/2.png" width="30%" alt="Now playing" />
-  <img src="assets/3.png" width="30%" alt="Favorites" />
+  An unofficial SoundCloud client for Android built with Kotlin, Jetpack Compose, and Material 3.
 </p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Android-26+-3DDC84?logo=android&logoColor=white" alt="Android 26+">
+  <img src="https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin Compose">
+  <img src="https://img.shields.io/badge/Version-0.3.0--beta-111111" alt="0.3.0-beta">
+  <img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="GPL-3.0">
+</p>
+
+<p align="center">
+  <img src="assets/1.png" width="220" alt="Home">
+  <img src="assets/2.png" width="220" alt="Player">
+  <img src="assets/3.png" width="220" alt="Settings">
+</p>
+
+## Install
+
+Download the APK from [GitHub Releases](https://github.com/amphibiousx/amply-player/releases). 
 
 ## Features
 
+- Open source, no ads, no telemetry
+- No account required, log in only if you want to sync likes and profile data
 - Background playback with lockscreen controls, crossfade, auto-recovery, and 3 repeat modes
-- Search across tracks, artists, and playlists/albums with pagination and artist profiles (Tracks, Playlists, Reposts, Likes)
-- Listening history (up to 200 tracks), custom sorting, batch favorites download, local playlists, and likes sync
-- True-black OLED and dark themes, floating dock with swipe gestures, squiggly seek bar, and RU/EN localization
-- Listening stats by week, month, year, and all-time
-
-## Notes
-
-Independent project, not affiliated with SoundCloud. Because it uses unofficial endpoints, network errors or rate limits can happen on some setups.
+- Parallel search across tracks, artists, and playlists/albums with full artist profile tabs
+- Listening history, custom sorting, shared shuffle, local playlists/albums, and offline favorites downloads
+- Listening stats across week, month, year, and all-time
+- Dark and true-black OLED themes, floating dock with swipe gestures, squiggly seek bar, and RU/EN localization
 
 ## Links
 

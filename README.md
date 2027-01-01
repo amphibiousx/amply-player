@@ -1,7 +1,7 @@
 <h1 align="center">Amply</h1>
 
 <p align="center">
-  An unofficial SoundCloud client for Android built with Kotlin, Jetpack Compose, and Material 3.
+ Experimental third-party SoundCloud client for Android featuring a clean Material Design.
 </p>
 
 <p align="center">

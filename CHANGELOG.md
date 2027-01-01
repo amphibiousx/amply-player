@@ -28,7 +28,7 @@
 - Fixed track and artwork desync in the system media shade: `replaceMediaItem` when reusing a preloaded player, `refreshSessionNotification` on track/player switches, `currentTrack` and like-state reconciliation in `onMediaItemTransition`, and removed `CacheBitmapLoader` so failed artwork fetches do not stick.
 - Fixed a crossfade race where the current track hit `STATE_ENDED` while the next track was still buffering (the next track now starts immediately instead of stopping silently), kept `volumeWatchdogJob` running across transient `playbackSuppressionReason`, cleared failed `preloadedPlayer` instances, deduplicated `STATE_ENDED`, and added automatic `MediaController` reconnection.
 - Fixed `Shuffle` resetting on track changes and `401`/`403` handling in SoundCloud without falsely marking likes as hidden.
-- Removed the old easter egg overlay and assets; cleaned up the redundant `state.isSearching` check in `SearchScreen` and the `UnstableApi` opt-in error in `AmplyPlaybackService`.
+- Cleaned up the redundant `state.isSearching` check in `SearchScreen` and the `UnstableApi` opt-in error in `AmplyPlaybackService`.
 
 Build `0.3.0-beta` (`versionCode = 14`, universal APK). Background playback, search, and UI are in much better shape, though quirks may still turn up on specific OEM firmware or networks — please report bugs with logs and your device model.
 

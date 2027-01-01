@@ -2,7 +2,7 @@
 
 Amply is an experimental third-party SoundCloud client for Android featuring a clean Material Design and released under the GPL-3.0 license.
 
-`0.3.0-beta` (`versionCode = 14`) · GPL-3.0
+`0.3.0-beta` (`versionCode = 14`)
 
 <p align="center">
   <img src="assets/screenshot-1.png" width="30%" alt="Home screen" />

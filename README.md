@@ -49,4 +49,4 @@ Amply is a solo project, so feedback and contributions really help keep it movin
 
 ## License
 
-GPL-3.0
+GNU General Public License v3.0. See the LICENSE file for details.

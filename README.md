@@ -22,29 +22,6 @@ An unofficial SoundCloud client for Android built with Kotlin, Jetpack Compose, 
 - **GitHub Releases:** [github.com/amphibiousx/amply-player](https://github.com/amphibiousx/amply-player)
 - **Telegram:** [t.me/amplydev](https://t.me/amplydev)
 
-## Build and APKs
-
-Releases ship as a single **universal APK** without ABI splits:
-
-- `Amply-0.3.0-beta-universal.apk` (release with R8 and `shrinkResources`)
-- `Amply-0.3.0-beta-universal-debug.apk` (debug)
-
-Requirements: Android Studio (SDK 35, `minSdk 26`, JDK 17+) and Gradle.
-
-```bash
-./gradlew :app:assembleDebug
-./gradlew :app:assembleRelease
-```
-
-On Windows (PowerShell):
-
-```powershell
-.\gradlew.bat :app:assembleDebug
-.\gradlew.bat :app:assembleRelease
-```
-
-Built APKs are written to `app/build/outputs/apk/debug/` and `app/build/outputs/apk/release/`.
-
 ## License
 
 GPL-3.0.

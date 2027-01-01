@@ -33,7 +33,7 @@ Download the APK from [GitHub Releases](https://github.com/amphibiousx/amply-pla
 
 ## Bugs & Feedback
 
-Found a bug? Open an issue on GitHub or message in [Telegram](https://t.me/amplydev). Including a bit of context makes it much easier to track down:
+Found a bug? Open an [issue](https://github.com/amphibiousx/amply-player/issues) on GitHub or message in [Telegram](https://t.me/amplydev). Including a bit of context makes it much easier to track down:
 
 - app version (e.g. `0.3.0-beta`)
 - your device model and Android/firmware version

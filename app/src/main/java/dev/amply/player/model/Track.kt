@@ -13,7 +13,9 @@ data class Track(
     val artworkUrl: String = "",
     val permalinkUrl: String = "",
     val isFromNetwork: Boolean = false,
-    val artistId: String = ""
+    val artistId: String = "",
+    val isUnavailable: Boolean = false,
+    val unavailableReason: String = ""
 )
 
 @Immutable
@@ -217,8 +219,8 @@ data class PendingPlaylistOp(
 
 enum class RepeatModeOption(val label: String) {
     OFF("Выкл"),
-    TWICE("2x"),
-    ALL("∞")
+    ONCE("1"),
+    INFINITE("∞")
 }
 
 enum class OverlayRoute {

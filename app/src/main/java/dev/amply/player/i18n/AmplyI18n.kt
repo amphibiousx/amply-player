@@ -216,8 +216,8 @@ interface AmplyStrings {
     val shuffleOnDesc: String
     val shuffleOffDesc: String
     val repeatOffDesc: String
-    val repeatTwiceDesc: String
-    val repeatAllDesc: String
+    val repeatOnceDesc: String
+    val repeatInfiniteDesc: String
     val artistProfileSc: String
     val addToPlaylist: String
     val downloading: String
@@ -240,12 +240,20 @@ interface AmplyStrings {
     val artistNoUploads: String
     val artistNoPlaylists: String
     val artistNoReposts: String
+    val artistNoLikes: String
+    val artistLikesHidden: String
     val loadMore: String
     val loadingData: String
     val checkAgain: String
     val artistTabTracks: String
     val artistTabPlaylists: String
     val artistTabReposts: String
+    val artistTabLikes: String
+    val trackUnavailableLabel: String
+    val trackGeoBlockedLabel: String
+    val trackPreviewOnlyLabel: String
+    val trackUnavailableTapError: String
+    val searchLoadMoreError: String
     val onboardingTitle: String
     val onboardingPara1: String
     val onboardingPara2: String
@@ -691,7 +699,7 @@ object RuAmplyStrings : AmplyStrings {
     override val sessionExpiredDefault = "Изменения не сохраняются на серверах SoundCloud — перезайдите для автоматической синхронизации лайков, подписок и плейлистов."
     override val relogin = "Перезайти"
     override val reloginBrowser = "Перезайти в браузере"
-    override val reloginRowSub = "Если сессия истекла или нужно сменить аккаунт"
+    override val reloginRowSub = "Обновить сессию или сменить аккаунт"
     override val checkingSession = "Проверка новой сессии SoundCloud…"
     override val outboxWaitingTitle = "Ждут синхронизации с SoundCloud"
     override val retryNow = "Повторить сейчас"
@@ -710,7 +718,7 @@ object RuAmplyStrings : AmplyStrings {
     override val onlineLikesOffSub = "Только локальное сохранение на устройстве"
     override val refreshFromSc = "Обновить из SoundCloud"
     override val syncingLabel = "Синхронизация…"
-    override val refreshFromScSub = "Подтянуть профиль, лайки, плейлисты, альбомы, подписки и загрузки"
+    override val refreshFromScSub = "Синхронизировать профиль и медиатеку"
     override val signOut = "Выйти"
     override val profileSheetTitle = "Профиль"
     override val profileSavedLocally = "Сохраняется локально в Amply"
@@ -749,8 +757,8 @@ object RuAmplyStrings : AmplyStrings {
     override val shuffleOnDesc = "Случайный порядок: включён"
     override val shuffleOffDesc = "Случайный порядок: выключен"
     override val repeatOffDesc = "Повтор: выключен"
-    override val repeatTwiceDesc = "Повтор: 2x"
-    override val repeatAllDesc = "Повтор: ∞"
+    override val repeatOnceDesc = "Повтор: 1 дополнительный раз"
+    override val repeatInfiniteDesc = "Повтор: бесконечно"
     override val artistProfileSc = "Профиль артиста (SoundCloud)"
     override val addToPlaylist = "Добавить в плейлист"
     override val downloading = "Скачивание..."
@@ -773,12 +781,20 @@ object RuAmplyStrings : AmplyStrings {
     override val artistNoUploads = "Загруженные треки не найдены."
     override val artistNoPlaylists = "У артиста пока нет открытых плейлистов."
     override val artistNoReposts = "Репостов пока нет."
+    override val artistNoLikes = "Лайкнутые треки не найдены."
+    override val artistLikesHidden = "Артист скрыл свои лайки."
     override val loadMore = "Загрузить ещё"
     override val loadingData = "Загружаю данные..."
     override val checkAgain = "Проверить снова"
     override val artistTabTracks = "Треки"
     override val artistTabPlaylists = "Плейлисты"
     override val artistTabReposts = "Репосты"
+    override val artistTabLikes = "Лайки"
+    override val trackUnavailableLabel = "Недоступно"
+    override val trackGeoBlockedLabel = "Недоступно в регионе"
+    override val trackPreviewOnlyLabel = "Только превью"
+    override val trackUnavailableTapError = "Этот трек сейчас недоступен для воспроизведения."
+    override val searchLoadMoreError = "Не удалось догрузить результаты"
     override val onboardingTitle = "Перед стартом"
     override val onboardingPara1 = "Amply — экспериментальный сторонний клиент SoundCloud с открытым исходным кодом, созданный в стиле Material Design. Проект не связан с SoundCloud, не одобрен им и создан исключительно для более удобного прослушивания музыки."
     override val onboardingPara2 = "Вся музыка, обложки и метаданные принадлежат их авторам и правообладателям на SoundCloud. Amply не присваивает контент и лишь воспроизводит то, что доступно через сервис. Используя приложение, вы также соглашаетесь соблюдать правила SoundCloud."
@@ -1019,7 +1035,7 @@ object EnAmplyStrings : AmplyStrings {
     override val sessionExpiredDefault = "Changes are not saved to SoundCloud — sign in again to sync likes, following, and playlists."
     override val relogin = "Sign in again"
     override val reloginBrowser = "Sign in again in browser"
-    override val reloginRowSub = "If session expired or you want to switch accounts"
+    override val reloginRowSub = "Refresh session or switch account"
     override val checkingSession = "Verifying new SoundCloud session…"
     override val outboxWaitingTitle = "Waiting to sync with SoundCloud"
     override val retryNow = "Retry now"
@@ -1038,7 +1054,7 @@ object EnAmplyStrings : AmplyStrings {
     override val onlineLikesOffSub = "Local only on this device"
     override val refreshFromSc = "Refresh from SoundCloud"
     override val syncingLabel = "Syncing…"
-    override val refreshFromScSub = "Fetch profile, likes, playlists, albums, following, and uploads"
+    override val refreshFromScSub = "Sync profile and library"
     override val signOut = "Sign out"
     override val profileSheetTitle = "Profile"
     override val profileSavedLocally = "Saved locally in Amply"
@@ -1077,8 +1093,8 @@ object EnAmplyStrings : AmplyStrings {
     override val shuffleOnDesc = "Shuffle: on"
     override val shuffleOffDesc = "Shuffle: off"
     override val repeatOffDesc = "Repeat: off"
-    override val repeatTwiceDesc = "Repeat: 2x"
-    override val repeatAllDesc = "Repeat: ∞"
+    override val repeatOnceDesc = "Repeat: once more"
+    override val repeatInfiniteDesc = "Repeat: infinite"
     override val artistProfileSc = "Artist profile (SoundCloud)"
     override val addToPlaylist = "Add to playlist"
     override val downloading = "Downloading..."
@@ -1101,12 +1117,20 @@ object EnAmplyStrings : AmplyStrings {
     override val artistNoUploads = "No uploaded tracks found."
     override val artistNoPlaylists = "This artist has no public playlists yet."
     override val artistNoReposts = "No reposts yet."
+    override val artistNoLikes = "No liked tracks yet."
+    override val artistLikesHidden = "This artist's likes are private."
     override val loadMore = "Load more"
     override val loadingData = "Loading data…"
     override val checkAgain = "Check again"
     override val artistTabTracks = "Tracks"
     override val artistTabPlaylists = "Playlists"
     override val artistTabReposts = "Reposts"
+    override val artistTabLikes = "Likes"
+    override val trackUnavailableLabel = "Unavailable"
+    override val trackGeoBlockedLabel = "Region restricted"
+    override val trackPreviewOnlyLabel = "Preview only"
+    override val trackUnavailableTapError = "This track is currently unavailable for playback."
+    override val searchLoadMoreError = "Couldn't load more results"
     override val onboardingTitle = "Before you start"
     override val onboardingPara1 = "Amply is an experimental open-source third-party SoundCloud client crafted in Material Design. This project is not affiliated with or endorsed by SoundCloud and exists purely for a smoother listening experience."
     override val onboardingPara2 = "All music, artwork, and metadata belong to their respective creators and rights holders on SoundCloud. Amply does not claim ownership and simply plays what is available through the service. By using the app, you also agree to follow SoundCloud's rules."

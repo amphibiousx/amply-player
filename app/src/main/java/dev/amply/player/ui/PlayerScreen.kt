@@ -50,6 +50,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -109,8 +110,14 @@ import dev.amply.player.model.Track
 import dev.amply.player.player.AmplyThemeMode
 import dev.amply.player.player.AmplyUiState
 import dev.amply.player.ui.components.AmplyArtwork
+import dev.amply.player.ui.components.AmplyColorFadeSpec
 import dev.amply.player.ui.components.AmplyExpressiveSeekBar
+import dev.amply.player.ui.components.AmplyPressSpring
+import dev.amply.player.ui.components.AmplySheetSettleSpring
 import dev.amply.player.ui.components.LocalTrackActionHandler
+import dev.amply.player.ui.components.amplyIconImpulse
+import dev.amply.player.ui.components.amplyIconSwitchTransform
+import dev.amply.player.ui.components.rememberIconImpulseTrigger
 import dev.amply.player.ui.components.shareTrack
 import dev.amply.player.ui.haptics.AmplyHaptics
 
@@ -139,11 +146,14 @@ fun PlayerScreen(
     val isOled = state.themeMode == AmplyThemeMode.OLED
     val activeAccent = MaterialTheme.colorScheme.primary
     val coverCornerDp = (state.appearance.sectionCornerDp + 10).coerceIn(18, 32).dp
-    val coverShape = RoundedCornerShape(coverCornerDp)
-    val subtleBorder = if (isOled) {
-        BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.08f))
-    } else {
-        null
+    val coverShape = remember(coverCornerDp) { RoundedCornerShape(coverCornerDp) }
+    val outlineColor = MaterialTheme.colorScheme.outlineVariant
+    val subtleBorder = remember(isOled, outlineColor) {
+        if (isOled) {
+            BorderStroke(0.75.dp, outlineColor.copy(alpha = 0.08f))
+        } else {
+            null
+        }
     }
 
     val shuffleEnabled = state.isShuffleEnabled
@@ -152,7 +162,7 @@ fun PlayerScreen(
     val likePressed by likeInteraction.collectIsPressedAsState()
 
     // Smooth expressive Material motion curves with crisp settling and no bounce jitter.
-    val coverScale by animateFloatAsState(
+    val coverScaleState = animateFloatAsState(
         targetValue = if (state.isPlaying && !state.isBuffering) 1.0f else 0.955f,
         animationSpec = spring(
             dampingRatio = 0.85f,
@@ -160,50 +170,50 @@ fun PlayerScreen(
         ),
         label = "player_cover_scale"
     )
-    val likePressScale by animateFloatAsState(
-        targetValue = if (likePressed) 0.84f else 1.0f,
-        animationSpec = spring(
-            dampingRatio = 0.72f,
-            stiffness = Spring.StiffnessMedium
-        ),
+    val likePressScaleState = animateFloatAsState(
+        targetValue = if (likePressed) 0.92f else 1.0f,
+        animationSpec = AmplyPressSpring,
         label = "like_press_scale"
     )
     val playButtonCorner by animateDpAsState(
         targetValue = if (state.isPlaying) 20.dp else 34.dp,
         animationSpec = spring(
-            dampingRatio = 0.78f,
-            stiffness = Spring.StiffnessMedium
+            dampingRatio = 0.88f,
+            stiffness = Spring.StiffnessMediumLow
         ),
         label = "play_button_corner"
     )
-    val colorFadeSpec = tween<androidx.compose.ui.graphics.Color>(
-        durationMillis = 180,
-        easing = FastOutSlowInEasing
-    )
     val likeContentColor by animateColorAsState(
         targetValue = if (isLiked) activeAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = colorFadeSpec,
+        animationSpec = AmplyColorFadeSpec,
         label = "like_content"
     )
     val shuffleContainerColor by animateColorAsState(
-        targetValue = if (shuffleEnabled) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent,
-        animationSpec = colorFadeSpec,
+        targetValue = if (shuffleEnabled) activeAccent else androidx.compose.ui.graphics.Color.Transparent,
+        animationSpec = AmplyColorFadeSpec,
         label = "shuffle_container"
     )
     val shuffleContentColor by animateColorAsState(
-        targetValue = if (shuffleEnabled) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = colorFadeSpec,
+        targetValue = if (shuffleEnabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = AmplyColorFadeSpec,
         label = "shuffle_content"
     )
-    val repeatActive = state.repeatMode != RepeatModeOption.OFF
     val repeatContainerColor by animateColorAsState(
-        targetValue = if (repeatActive) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent,
-        animationSpec = colorFadeSpec,
+        targetValue = when (state.repeatMode) {
+            RepeatModeOption.ONCE,
+            RepeatModeOption.INFINITE -> activeAccent
+            RepeatModeOption.OFF -> androidx.compose.ui.graphics.Color.Transparent
+        },
+        animationSpec = AmplyColorFadeSpec,
         label = "repeat_container"
     )
     val repeatContentColor by animateColorAsState(
-        targetValue = if (repeatActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = colorFadeSpec,
+        targetValue = when (state.repeatMode) {
+            RepeatModeOption.ONCE,
+            RepeatModeOption.INFINITE -> MaterialTheme.colorScheme.onPrimary
+            RepeatModeOption.OFF -> MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = AmplyColorFadeSpec,
         label = "repeat_content"
     )
 
@@ -284,12 +294,13 @@ fun PlayerScreen(
         if (startOffset > dismissThresholdPx || velocityY > 950f) {
             isDismissing = true
             val targetOffset = fullSheetHeightPx.coerceAtLeast(dismissThresholdPx * 5f)
+            val dismissMs = (220 - (velocityY / 18f).toInt()).coerceIn(135, 220)
             settleJob = scope.launch {
                 animate(
                     initialValue = startOffset,
                     targetValue = targetOffset,
                     animationSpec = tween(
-                        durationMillis = 180,
+                        durationMillis = dismissMs,
                         easing = FastOutLinearInEasing
                     )
                 ) { value, _ ->
@@ -305,10 +316,7 @@ fun PlayerScreen(
                 animate(
                     initialValue = startOffset,
                     targetValue = 0f,
-                    animationSpec = spring(
-                        dampingRatio = 0.86f,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
+                    animationSpec = AmplySheetSettleSpring
                 ) { value, _ ->
                     dragOffsetPx = value
                     reportDragProgress(value)
@@ -383,7 +391,7 @@ fun PlayerScreen(
         }
     }
 
-    val sheetShape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
+    val sheetShape = remember { RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(
@@ -535,8 +543,9 @@ fun PlayerScreen(
                         modifier = Modifier
                             .size(artSide)
                             .graphicsLayer {
-                                scaleX = coverScale
-                                scaleY = coverScale
+                                val s = coverScaleState.value
+                                scaleX = s
+                                scaleY = s
                             }
                     ) {
                         AnimatedContent(
@@ -583,35 +592,44 @@ fun PlayerScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = track?.title ?: strings.nothingPlaying,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = track?.artist ?: "—",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Medium,
-                        color = activeAccent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable(enabled = track != null) { openArtistProfile() }
-                    )
-                }
+                        AnimatedContent(
+                            targetState = track,
+                            transitionSpec = {
+                                fadeIn(tween(200, easing = FastOutSlowInEasing)) togetherWith
+                                    fadeOut(tween(120, easing = FastOutLinearInEasing))
+                            },
+                            contentKey = { it?.id },
+                            label = "player_track_info",
+                            modifier = Modifier.weight(1f)
+                        ) { shownTrack ->
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = shownTrack?.title ?: strings.nothingPlaying,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = shownTrack?.artist ?: "—",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = activeAccent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.clickable(enabled = shownTrack != null) { openArtistProfile() }
+                                )
+                            }
+                        }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(48.dp)
                         .graphicsLayer {
-                            scaleX = likePressScale
-                            scaleY = likePressScale
+                            val s = likePressScaleState.value
+                            scaleX = s
+                            scaleY = s
                         }
                         .clickable(
                             interactionSource = likeInteraction,
@@ -625,20 +643,7 @@ fun PlayerScreen(
                     AnimatedContent(
                         targetState = isLiked,
                         transitionSpec = {
-                            val enterSpring = if (targetState) {
-                                spring<Float>(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium)
-                            } else {
-                                spring<Float>(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)
-                            }
-                            val startScale = if (targetState) 0.60f else 0.78f
-                            (fadeIn(tween(150)) + scaleIn(initialScale = startScale, animationSpec = enterSpring))
-                                .togetherWith(
-                                    fadeOut(tween(110)) + scaleOut(
-                                        targetScale = 0.72f,
-                                        animationSpec = tween(110, easing = FastOutLinearInEasing)
-                                    )
-                                )
-                                .using(SizeTransform(clip = false))
+                            amplyIconSwitchTransform().using(SizeTransform(clip = false))
                         },
                         label = "like_icon_transition"
                     ) { liked ->
@@ -673,6 +678,7 @@ fun PlayerScreen(
                     progress = displayedFraction,
                     enabled = hasValidDuration,
                     isDragging = isDragging,
+                    isPlaying = state.isPlaying && !state.isBuffering,
                     onDragStart = { frac ->
                         isDragging = true
                         dragFraction = frac
@@ -714,16 +720,14 @@ fun PlayerScreen(
             val prevInteraction = remember { MutableInteractionSource() }
             val playInteraction = remember { MutableInteractionSource() }
             val nextInteraction = remember { MutableInteractionSource() }
+            val (prevPulse, bumpPrev) = rememberIconImpulseTrigger()
+            val (nextPulse, bumpNext) = rememberIconImpulseTrigger()
             val prevPressed by prevInteraction.collectIsPressedAsState()
             val playPressed by playInteraction.collectIsPressedAsState()
             val nextPressed by nextInteraction.collectIsPressedAsState()
-            val pressSpring = spring<Float>(
-                dampingRatio = 0.72f,
-                stiffness = Spring.StiffnessMediumLow
-            )
-            val prevScale by animateFloatAsState(if (prevPressed) 0.92f else 1f, pressSpring, label = "prev_scale")
-            val playScale by animateFloatAsState(if (playPressed) 0.93f else 1f, pressSpring, label = "play_scale")
-            val nextScale by animateFloatAsState(if (nextPressed) 0.92f else 1f, pressSpring, label = "next_scale")
+            val prevScaleState = animateFloatAsState(if (prevPressed) 0.92f else 1f, AmplyPressSpring, label = "prev_scale")
+            val playScaleState = animateFloatAsState(if (playPressed) 0.93f else 1f, AmplyPressSpring, label = "play_scale")
+            val nextScaleState = animateFloatAsState(if (nextPressed) 0.92f else 1f, AmplyPressSpring, label = "next_scale")
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -733,6 +737,7 @@ fun PlayerScreen(
                 Surface(
                     onClick = {
                         AmplyHaptics.skip(hapticsView)
+                        bumpPrev()
                         onPrevious()
                     },
                     interactionSource = prevInteraction,
@@ -742,14 +747,20 @@ fun PlayerScreen(
                     modifier = Modifier
                         .weight(1f)
                         .height(62.dp)
-                        .graphicsLayer { scaleX = prevScale; scaleY = prevScale }
+                        .graphicsLayer {
+                            val s = prevScaleState.value
+                            scaleX = s
+                            scaleY = s
+                        }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Rounded.SkipPrevious,
                             contentDescription = strings.previousLabel,
                             tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier
+                                .size(30.dp)
+                                .amplyIconImpulse(prevPulse, popScale = 1.07f, nudgeXDp = -2.5f)
                         )
                     }
                 }
@@ -765,7 +776,11 @@ fun PlayerScreen(
                     modifier = Modifier
                         .weight(1.38f)
                         .height(66.dp)
-                        .graphicsLayer { scaleX = playScale; scaleY = playScale }
+                        .graphicsLayer {
+                            val s = playScaleState.value
+                            scaleX = s
+                            scaleY = s
+                        }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         if (state.isBuffering) {
@@ -775,17 +790,26 @@ fun PlayerScreen(
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
                         } else {
-                            Icon(
-                                imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (state.isPlaying) strings.pauseLabel else strings.playLabel,
-                                modifier = Modifier.size(34.dp)
-                            )
+                            AnimatedContent(
+                                targetState = state.isPlaying,
+                                transitionSpec = { amplyIconSwitchTransform() },
+                                label = "player_play_icon"
+                            ) { playing ->
+                                Icon(
+                                    imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (playing) strings.pauseLabel else strings.playLabel,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .amplyIconImpulse(state.isPlaying, popScale = 1.06f)
+                                )
+                            }
                         }
                     }
                 }
                 Surface(
                     onClick = {
                         AmplyHaptics.skip(hapticsView)
+                        bumpNext()
                         onNext()
                     },
                     interactionSource = nextInteraction,
@@ -795,14 +819,20 @@ fun PlayerScreen(
                     modifier = Modifier
                         .weight(1f)
                         .height(62.dp)
-                        .graphicsLayer { scaleX = nextScale; scaleY = nextScale }
+                        .graphicsLayer {
+                            val s = nextScaleState.value
+                            scaleX = s
+                            scaleY = s
+                        }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Rounded.SkipNext,
                             contentDescription = strings.nextLabel,
                             tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier
+                                .size(30.dp)
+                                .amplyIconImpulse(nextPulse, popScale = 1.07f, nudgeXDp = 2.5f)
                         )
                     }
                 }
@@ -816,15 +846,17 @@ fun PlayerScreen(
             }
             val repeatDesc = when (state.repeatMode) {
                 RepeatModeOption.OFF -> strings.repeatOffDesc
-                RepeatModeOption.TWICE -> strings.repeatTwiceDesc
-                RepeatModeOption.ALL -> strings.repeatAllDesc
+                RepeatModeOption.ONCE -> strings.repeatOnceDesc
+                RepeatModeOption.INFINITE -> strings.repeatInfiniteDesc
             }
             val shuffleInteraction = remember { MutableInteractionSource() }
             val repeatInteraction = remember { MutableInteractionSource() }
+            val (shufflePulse, bumpShuffle) = rememberIconImpulseTrigger()
+            val (repeatPulse, bumpRepeat) = rememberIconImpulseTrigger()
             val shufflePressed by shuffleInteraction.collectIsPressedAsState()
             val repeatPressed by repeatInteraction.collectIsPressedAsState()
-            val shuffleScale by animateFloatAsState(if (shufflePressed) 0.94f else 1f, pressSpring, label = "shuffle_scale")
-            val repeatScale by animateFloatAsState(if (repeatPressed) 0.94f else 1f, pressSpring, label = "repeat_scale")
+            val shuffleScaleState = animateFloatAsState(if (shufflePressed) 0.96f else 1f, AmplyPressSpring, label = "shuffle_scale")
+            val repeatScaleState = animateFloatAsState(if (repeatPressed) 0.96f else 1f, AmplyPressSpring, label = "repeat_scale")
 
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -842,6 +874,7 @@ fun PlayerScreen(
                     Surface(
                         onClick = {
                             AmplyHaptics.lightTap(hapticsView)
+                            bumpShuffle()
                             onToggleShuffle()
                         },
                         interactionSource = shuffleInteraction,
@@ -850,25 +883,21 @@ fun PlayerScreen(
                         modifier = Modifier
                             .weight(1f)
                             .height(44.dp)
-                            .graphicsLayer { scaleX = shuffleScale; scaleY = shuffleScale }
+                            .graphicsLayer {
+                                val s = shuffleScaleState.value
+                                scaleX = s
+                                scaleY = s
+                            }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.Shuffle,
                                 contentDescription = shuffleDesc,
                                 tint = shuffleContentColor,
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier
+                                    .size(21.dp)
+                                    .amplyIconImpulse(shufflePulse, popScale = 1.07f)
                             )
-                            if (shuffleEnabled) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .padding(bottom = 5.dp)
-                                        .size(4.dp)
-                                        .clip(CircleShape)
-                                        .background(shuffleContentColor)
-                                )
-                            }
                         }
                     }
                     Box(
@@ -884,6 +913,7 @@ fun PlayerScreen(
                     Surface(
                         onClick = {
                             AmplyHaptics.lightTap(hapticsView)
+                            bumpRepeat()
                             onCycleRepeat()
                         },
                         interactionSource = repeatInteraction,
@@ -892,28 +922,41 @@ fun PlayerScreen(
                         modifier = Modifier
                             .weight(1f)
                             .height(44.dp)
-                            .graphicsLayer { scaleX = repeatScale; scaleY = repeatScale }
+                            .graphicsLayer {
+                                val s = repeatScaleState.value
+                                scaleX = s
+                                scaleY = s
+                            }
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (state.repeatMode == RepeatModeOption.TWICE) {
-                                    Icons.Rounded.RepeatOne
-                                } else {
-                                    Icons.Rounded.Repeat
-                                },
-                                contentDescription = repeatDesc,
-                                tint = repeatContentColor,
-                                modifier = Modifier.size(21.dp)
-                            )
-                            if (repeatActive) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .padding(bottom = 5.dp)
-                                        .size(4.dp)
-                                        .clip(CircleShape)
-                                        .background(repeatContentColor)
-                                )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.amplyIconImpulse(repeatPulse, popScale = 1.07f)
+                        ) {
+                            AnimatedContent(
+                                targetState = state.repeatMode,
+                                transitionSpec = { amplyIconSwitchTransform() },
+                                label = "repeat_mode_indicator"
+                            ) { mode ->
+                                when (mode) {
+                                    RepeatModeOption.ONCE -> Icon(
+                                        imageVector = Icons.Rounded.RepeatOne,
+                                        contentDescription = repeatDesc,
+                                        tint = repeatContentColor,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                    RepeatModeOption.INFINITE -> Icon(
+                                        imageVector = Icons.Rounded.AllInclusive,
+                                        contentDescription = repeatDesc,
+                                        tint = repeatContentColor,
+                                        modifier = Modifier.size(23.dp)
+                                    )
+                                    RepeatModeOption.OFF -> Icon(
+                                        imageVector = Icons.Rounded.Repeat,
+                                        contentDescription = repeatDesc,
+                                        tint = repeatContentColor,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
                             }
                         }
                     }

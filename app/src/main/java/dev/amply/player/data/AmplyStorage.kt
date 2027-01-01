@@ -182,7 +182,7 @@ class AmplyStorage(context: Context) {
             root.put("pendingLikeOps", pendingLikesObj)
 
             val recentArr = JSONArray()
-            state.recentlyPlayed.forEach { recentArr.put(it.id) }
+            state.recentlyPlayed.distinctBy { it.id }.take(MAX_RECENTLY_PLAYED).forEach { recentArr.put(it.id) }
             root.put("recentlyPlayedIds", recentArr)
 
             val queueArr = JSONArray()
@@ -379,9 +379,14 @@ class AmplyStorage(context: Context) {
             }
 
             val recent = mutableListOf<Track>()
+            val recentSeen = mutableSetOf<String>()
             val recentArr = root.optJSONArray("recentlyPlayedIds") ?: JSONArray()
             for (i in 0 until recentArr.length()) {
-                knownMap[recentArr.optString(i)]?.let(recent::add)
+                val rid = recentArr.optString(i)
+                if (rid.isNotBlank() && recentSeen.add(rid)) {
+                    knownMap[rid]?.let(recent::add)
+                    if (recent.size >= MAX_RECENTLY_PLAYED) break
+                }
             }
 
             val queue = mutableListOf<Track>()
@@ -558,7 +563,12 @@ class AmplyStorage(context: Context) {
             }
 
             val repeatName = root.optString("repeatMode", RepeatModeOption.OFF.name)
-            val repeatMode = runCatching { RepeatModeOption.valueOf(repeatName) }.getOrDefault(RepeatModeOption.OFF)
+            val repeatMode = when (repeatName) {
+                "TWICE" -> RepeatModeOption.ONCE
+                "ONE" -> RepeatModeOption.INFINITE
+                "ALL" -> RepeatModeOption.OFF
+                else -> runCatching { RepeatModeOption.valueOf(repeatName) }.getOrDefault(RepeatModeOption.OFF)
+            }
 
             val followingArtists = mutableListOf<String>()
             root.optJSONArray("followingArtists")?.let { fArr ->
@@ -762,5 +772,6 @@ class AmplyStorage(context: Context) {
         const val CURRENT_STATS_VERSION = 2
         const val CURRENT_ARTIST_AVATAR_VERSION = 2
         const val MAX_PLAY_HISTORY = 1000
+        const val MAX_RECENTLY_PLAYED = 200
     }
 }

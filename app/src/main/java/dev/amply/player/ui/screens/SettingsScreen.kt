@@ -1,5 +1,7 @@
 package dev.amply.player.ui.screens
 
+import dev.amply.player.ui.components.amplyIconImpulse
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutLinearInEasing
@@ -150,10 +152,19 @@ fun SettingsScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    val hapticsView = androidx.compose.ui.platform.LocalView.current
+                    val (backPulse, bumpBack) = dev.amply.player.ui.components.rememberIconImpulseTrigger()
+                    IconButton(
+                        onClick = {
+                            dev.amply.player.ui.haptics.AmplyHaptics.lightTap(hapticsView)
+                            bumpBack()
+                            onBack()
+                        }
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = strings.back
+                            contentDescription = strings.back,
+                            modifier = Modifier.amplyIconImpulse(backPulse, popScale = 1.06f, nudgeXDp = -2.5f)
                         )
                     }
                 }
@@ -1129,7 +1140,14 @@ private fun SettingsTransitionRow(
                 )
             }
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        val hapticsView = androidx.compose.ui.platform.LocalView.current
+        Switch(
+            checked = checked,
+            onCheckedChange = {
+                dev.amply.player.ui.haptics.AmplyHaptics.lightTap(hapticsView)
+                onCheckedChange(it)
+            }
+        )
     }
 }
 
@@ -1232,6 +1250,13 @@ private fun SettingsSwitchRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        val hapticsView = androidx.compose.ui.platform.LocalView.current
+        Switch(
+            checked = checked,
+            onCheckedChange = {
+                dev.amply.player.ui.haptics.AmplyHaptics.lightTap(hapticsView)
+                onCheckedChange(it)
+            }
+        )
     }
 }

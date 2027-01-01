@@ -2,6 +2,11 @@ package dev.amply.player.player
 
 import android.app.Application
 import android.content.ComponentName
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -80,8 +85,15 @@ data class AmplyUiState(
     val recentlyPlayed: List<Track> = emptyList(),
     val searchQuery: String = "",
     val searchResults: List<Track> = emptyList(),
+    val searchTracksNextHref: String? = null,
+    val searchArtistsResults: List<SoundCloudClient.SearchArtistItem> = emptyList(),
+    val searchArtistsNextHref: String? = null,
+    val searchCollectionsResults: List<SoundCloudClient.SearchPlaylistItem> = emptyList(),
+    val searchCollectionsNextHref: String? = null,
     val isSearching: Boolean = false,
+    val isLoadingMoreSearch: Boolean = false,
     val searchError: String? = null,
+    val searchLoadMoreError: String? = null,
     val favoriteTrackIds: Set<String> = emptySet(),
     val favoriteLikedAt: Map<String, Long> = emptyMap(),
     val favoriteSources: Map<String, FavoriteSource> = emptyMap(),
@@ -377,6 +389,68 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         AmplyPlaybackBridge.updateLiked(liked)
     }
 
+    private fun toExoPlayerRepeatMode(mode: RepeatModeOption): Int = when (mode) {
+        RepeatModeOption.OFF,
+        RepeatModeOption.ONCE -> Player.REPEAT_MODE_OFF
+        RepeatModeOption.INFINITE -> Player.REPEAT_MODE_ONE
+    }
+
+    private fun syncMediaSessionRepeatMode(mode: RepeatModeOption = _uiState.value.repeatMode) {
+        val exoMode = toExoPlayerRepeatMode(mode)
+        AmplyPlaybackBridge.updateRepeatMode(exoMode)
+        mediaController?.takeIf(::isControllerUsable)?.let { mc ->
+            runCatching {
+                if (mc.repeatMode != exoMode) {
+                    mc.repeatMode = exoMode
+                }
+            }
+        }
+    }
+
+    private fun syncMediaSessionShuffleMode(enabled: Boolean = _uiState.value.isShuffleEnabled) {
+        AmplyPlaybackBridge.updateShuffleEnabled(enabled)
+        mediaController?.takeIf(::isControllerUsable)?.let { mc ->
+            runCatching {
+                if (mc.shuffleModeEnabled != enabled) {
+                    mc.shuffleModeEnabled = enabled
+                }
+            }
+        }
+    }
+
+    private var lastPlayHistorySyncMs: Long = 0L
+
+    private fun syncCloudPlayHistoryIfPossible(token: String) {
+        if (token.isBlank()) return
+        val now = System.currentTimeMillis()
+        if (now - lastPlayHistorySyncMs < 15 * 60_000L) return
+        lastPlayHistorySyncMs = now
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = soundCloudClient.fetchMyPlayHistory(
+                oauthToken = token,
+                limit = 50,
+                rawCookies = currentRawCookies,
+                userId = currentUserId
+            )
+            res.onSuccess { remoteTracks ->
+                if (remoteTracks.isEmpty()) return@onSuccess
+                _uiState.update { state ->
+                    val mergedKnown = state.allKnownTracks.toMutableMap()
+                    remoteTracks.forEach { mergedKnown.putIfAbsent(it.id, it) }
+                    // Preserve all local entries first; append remote SoundCloud history entries not yet present.
+                    val mergedRecent = (state.recentlyPlayed + remoteTracks)
+                        .distinctBy { it.id }
+                        .take(AmplyStorage.MAX_RECENTLY_PLAYED)
+                    state.copy(
+                        recentlyPlayed = mergedRecent,
+                        allKnownTracks = mergedKnown
+                    )
+                }
+                persistState()
+            }
+        }
+    }
+
     private fun buildTrackMediaMetadata(track: Track): MediaMetadata {
         val safeArt = dev.amply.player.ui.components.sanitizeImageUrl(track.artworkUrl)
             ?.let { runCatching { Uri.parse(it) }.getOrNull() }
@@ -392,7 +466,7 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val prefetchedStreamUrls = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
-    private val prefetchedUrlTtlMs = 90_000L
+    private val prefetchedUrlTtlMs = 4 * 60_000L
     private var prefetchJob: kotlinx.coroutines.Job? = null
     private var prefetchingTrackId: String? = null
     private var crossfadeAutoTriggeredForId: String? = null
@@ -400,7 +474,145 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
     private val streamRetryAttempts = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private var streamRecoveryJob: kotlinx.coroutines.Job? = null
     @Volatile private var recoveringTrackId: String? = null
-    private val maxStreamRecoveryAttempts = 2
+    private val maxStreamRecoveryAttempts = 4
+    private var reconnectJob: kotlinx.coroutines.Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var pendingAutoResumeOnNetwork: Boolean = false
+    @Volatile private var pendingAutoResumePositionMs: Long = 0L
+    @Volatile private var lastHandledEndTrackId: String? = null
+    @Volatile private var lastHandledEndAtMs: Long = 0L
+
+    private fun ensurePlaybackServiceStarted(app: Application) {
+        runCatching {
+            ContextCompat.startForegroundService(app, Intent(app, AmplyPlaybackService::class.java))
+        }.onFailure { err ->
+            android.util.Log.w("AmplyViewModel", "startForegroundService skipped: ${err.message}")
+        }
+    }
+
+    private fun trackFromMediaItem(item: MediaItem): Track? {
+        val id = item.mediaId.trim()
+        if (id.isEmpty()) return null
+        val state = _uiState.value
+        state.allKnownTracks[id]?.let { return it }
+        state.recentlyPlayed.firstOrNull { it.id == id }?.let { return it }
+        state.favoriteTracks.firstOrNull { it.id == id }?.let { return it }
+        val meta = item.mediaMetadata
+        val title = meta.title?.toString()?.takeIf { it.isNotBlank() }
+            ?: meta.displayTitle?.toString()?.takeIf { it.isNotBlank() }
+            ?: return null
+        val artist = meta.artist?.toString()?.takeIf { it.isNotBlank() }
+            ?: meta.subtitle?.toString().orEmpty()
+        val art = meta.artworkUri?.toString().orEmpty()
+        val genre = meta.genre?.toString().orEmpty().ifBlank { "SoundCloud" }
+        return Track(
+            id = id,
+            title = title,
+            artist = artist,
+            durationMs = state.durationMs.coerceAtLeast(0L),
+            genre = genre,
+            artworkUrl = art,
+            isFromNetwork = true
+        )
+    }
+
+    private val trackEndedBridge: () -> Unit = {
+        handleTrackEnded()
+    }
+
+    private val playbackMonitorTickBridge: (String, Long, Long) -> Unit = { mediaId, posMs, durMs ->
+        val st = _uiState.value
+        val currentTrack = st.currentTrack
+        if (currentTrack != null && currentTrack.id == mediaId && durMs > 1_500L && posMs > 0L) {
+            val remainingMs = (durMs - posMs).coerceAtLeast(0L)
+            val requestedCrossfadeMs = effectiveCrossfadeDurationMs(st)
+            val effectiveFadeMs = computeEffectiveCrossfadeMs(requestedCrossfadeMs, durMs)
+            val preloadWindowMs = maxOf(45_000L, effectiveFadeMs + 15_000L)
+            val idx = st.queue.indexOfFirst { it.id == mediaId }
+            val shouldHoldForRepeat = st.repeatMode == RepeatModeOption.INFINITE ||
+                (st.repeatMode == RepeatModeOption.ONCE && st.playCountForCurrent < 1)
+            if (remainingMs in 1L..preloadWindowMs && !shouldHoldForRepeat) {
+                if (st.queue.size > 1 && idx in 0 until st.queue.lastIndex) {
+                    prefetchNextTrackStream(currentTrack, st.queue, st.repeatMode)
+                } else if (idx == st.queue.lastIndex) {
+                    loadAndPlayAutoMix(currentTrack, playImmediately = false)
+                }
+            }
+            if (
+                effectiveFadeMs >= 300L &&
+                !AmplyPlaybackBridge.isCrossfadeActive &&
+                crossfadeAutoTriggeredForId != mediaId &&
+                !shouldHoldForRepeat &&
+                remainingMs in 1L..(effectiveFadeMs + 250L)
+            ) {
+                val nextTrack = if (idx in 0 until st.queue.lastIndex) {
+                    st.queue.getOrNull(idx + 1)
+                } else {
+                    null
+                }
+                if (nextTrack != null) {
+                    crossfadeAutoTriggeredForId = mediaId
+                    playTrackInternal(nextTrack, st.queue, isAutoTransition = true, preserveCollection = true)
+                }
+            }
+        }
+    }
+
+    private fun registerNetworkCallback(app: Application) {
+        if (networkCallback != null) return
+        val cm = app.getSystemService(ConnectivityManager::class.java) ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                maybeResumeAfterNetworkRestored()
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                val online = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                if (online) {
+                    maybeResumeAfterNetworkRestored()
+                }
+            }
+        }
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching {
+            cm.registerNetworkCallback(request, callback)
+            networkCallback = callback
+        }.onFailure { err ->
+            android.util.Log.w("AmplyViewModel", "Failed to register network callback: ${err.message}")
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching {
+            val cm = getApplication<Application>().getSystemService(ConnectivityManager::class.java)
+            cm?.unregisterNetworkCallback(cb)
+        }
+    }
+
+    private fun maybeResumeAfterNetworkRestored() {
+        if (!pendingAutoResumeOnNetwork) return
+        val current = _uiState.value.currentTrack ?: return
+        val resumePos = pendingAutoResumePositionMs.coerceAtLeast(0L)
+        pendingAutoResumeOnNetwork = false
+        viewModelScope.launch {
+            delay(600L)
+            if (_uiState.value.currentTrack?.id != current.id) return@launch
+            if (_uiState.value.isPlaying) return@launch
+            streamRetryAttempts.remove(current.id)
+            tryScheduleStreamRecovery(
+                mediaId = current.id,
+                positionMs = resumePos,
+                errorCode = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                httpStatus = null,
+                message = null
+            )
+        }
+    }
 
     private fun hasFreshPrefetchedUrl(trackId: String): Boolean {
         val entry = prefetchedStreamUrls[trackId] ?: return false
@@ -456,12 +668,16 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         val current = stateSnap.currentTrack ?: return false
         if (mediaId.isNotBlank() && mediaId != current.id) return false
         if (!isRecoverableSourceError(errorCode, httpStatus)) return false
+        // Deduplicate concurrent Binder + service error callbacks for the same track.
+        if (recoveringTrackId == current.id && streamRecoveryJob?.isActive == true) {
+            return true
+        }
 
-        val attempt = (streamRetryAttempts[current.id] ?: 0) + 1
-        if (attempt > maxStreamRecoveryAttempts) {
+        val initialAttempt = (streamRetryAttempts[current.id] ?: 0) + 1
+        if (initialAttempt > maxStreamRecoveryAttempts) {
             return false
         }
-        streamRetryAttempts[current.id] = attempt
+        streamRetryAttempts[current.id] = initialAttempt
         recoveringTrackId = current.id
         prefetchedStreamUrls.remove(current.id)
         streamRecoveryJob?.cancel()
@@ -469,111 +685,142 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         val savedPositionMs = positionMs.coerceAtLeast(_positionMs.value).coerceAtLeast(0L)
         android.util.Log.w(
             "AmplyViewModel",
-            "Auto-recovering stream for ${current.id} (attempt $attempt/$maxStreamRecoveryAttempts, code=$errorCode, http=$httpStatus, pos=${savedPositionMs}ms)"
+            "Auto-recovering stream for ${current.id} (starting attempt $initialAttempt/$maxStreamRecoveryAttempts, code=$errorCode, http=$httpStatus, pos=${savedPositionMs}ms)"
         )
+        AmplyPlaybackBridge.updateTransitioning(true)
         _uiState.update { it.copy(isBuffering = true, playbackError = null) }
 
         streamRecoveryJob = viewModelScope.launch {
+            var handedOffToPlayer = false
             try {
-                delay(if (attempt == 1) 250L else 700L)
-                if (_uiState.value.currentTrack?.id != current.id) return@launch
+                var effective = current
+                var attempt = initialAttempt
+                var lastErr: Exception? = null
+                while (attempt <= maxStreamRecoveryAttempts) {
+                    streamRetryAttempts[current.id] = attempt
+                    val backoffMs = when (attempt) {
+                        1 -> 500L
+                        2 -> 1_500L
+                        3 -> 3_000L
+                        else -> 5_000L
+                    }
+                    delay(backoffMs)
+                    if (_uiState.value.currentTrack?.id != current.id) return@launch
 
-                // Fallback directly to verified local cache if stream dropped (e.g. DNS/network loss).
-                val cachedFallback = trackCache.getCachedFile(current.id)
-                if (cachedFallback != null) {
-                    val mc = awaitMediaController()
-                    if (_uiState.value.currentTrack?.id == current.id && mc != null) {
-                        val cachedItem = MediaItem.Builder()
-                            .setMediaId(current.id)
-                            .setUri(Uri.fromFile(cachedFallback))
-                            .setMediaMetadata(buildTrackMediaMetadata(current))
+                    // Fallback directly to verified local cache if stream dropped (e.g. DNS/network loss).
+                    val cachedFallback = trackCache.getCachedFile(current.id)
+                    if (cachedFallback != null) {
+                        val mc = awaitMediaController()
+                        if (_uiState.value.currentTrack?.id == current.id && mc != null) {
+                            val cachedItem = MediaItem.Builder()
+                                .setMediaId(current.id)
+                                .setUri(Uri.fromFile(cachedFallback))
+                                .setMediaMetadata(buildTrackMediaMetadata(current))
+                                .build()
+                            startMediaItemWithTransition(
+                                mc = mc,
+                                mediaItem = cachedItem,
+                                useCrossfade = false,
+                                fadeDurationMs = 0L,
+                                startPositionMs = savedPositionMs
+                            )
+                            handedOffToPlayer = true
+                            pendingAutoResumeOnNetwork = false
+                            return@launch
+                        }
+                    }
+
+                    try {
+                        val shouldForceClientId = httpStatus in listOf(401, 403, 404, 410) ||
+                            (!SoundCloudClient.isDnsOrOfflineMessage(message) && attempt >= 2)
+                        if (shouldForceClientId) {
+                            withContext(Dispatchers.IO) {
+                                runCatching { soundCloudClient.clientIdProvider.getBlocking(forceRefresh = true) }
+                            }
+                        }
+
+                        val shouldRefreshMeta = httpStatus in listOf(401, 403, 404, 410) ||
+                            attempt >= 2 ||
+                            effective.transcodingUrl.isBlank()
+                        if (shouldRefreshMeta) {
+                            val refreshedTrack = withTimeoutOrNull(8_000L) {
+                                if (effective.permalinkUrl.startsWith("http")) {
+                                    soundCloud.resolveByUrl(effective.permalinkUrl).getOrNull()?.firstOrNull()
+                                } else {
+                                    soundCloudClient.fetchTracksByIds(
+                                        listOf(effective.id),
+                                        currentOAuthToken,
+                                        currentRawCookies
+                                    )[effective.id]
+                                }
+                            }
+                            if (refreshedTrack != null && refreshedTrack.transcodingUrl.isNotBlank()) {
+                                effective = effective.copy(
+                                    transcodingUrl = refreshedTrack.transcodingUrl,
+                                    artworkUrl = effective.artworkUrl.ifBlank { refreshedTrack.artworkUrl },
+                                    durationMs = if (effective.durationMs > 0L) effective.durationMs else refreshedTrack.durationMs,
+                                    artistId = effective.artistId.ifBlank { refreshedTrack.artistId }
+                                )
+                                _uiState.update { st ->
+                                    val patch: (Track) -> Track = { if (it.id == current.id) effective else it }
+                                    st.copy(
+                                        currentTrack = st.currentTrack?.let(patch),
+                                        queue = st.queue.map(patch),
+                                        allKnownTracks = st.allKnownTracks + (current.id to effective)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (_uiState.value.currentTrack?.id != current.id) return@launch
+                        if (effective.transcodingUrl.isBlank()) {
+                            throw IllegalStateException("Пустая ссылка транскодинга после обновления")
+                        }
+
+                        val freshUrl = soundCloud.resolveStreamUrl(
+                            transcodingUrl = effective.transcodingUrl,
+                            oauthToken = currentOAuthToken,
+                            rawCookies = currentRawCookies
+                        ).getOrThrow()
+
+                        if (!freshUrl.startsWith("http://", ignoreCase = true) && !freshUrl.startsWith("https://", ignoreCase = true)) {
+                            throw IllegalStateException("Получена некорректная ссылка на поток")
+                        }
+
+                        val mediaItem = MediaItem.Builder()
+                            .setMediaId(effective.id)
+                            .setUri(freshUrl)
+                            .setMediaMetadata(buildTrackMediaMetadata(effective))
                             .build()
+
+                        val mc = awaitMediaController()
+                        if (_uiState.value.currentTrack?.id != current.id) return@launch
+                        if (mc == null) {
+                            throw IllegalStateException("Плеер не успел переподключиться")
+                        }
                         startMediaItemWithTransition(
                             mc = mc,
-                            mediaItem = cachedItem,
+                            mediaItem = mediaItem,
                             useCrossfade = false,
                             fadeDurationMs = 0L,
                             startPositionMs = savedPositionMs
                         )
+                        handedOffToPlayer = true
+                        pendingAutoResumeOnNetwork = false
                         return@launch
-                    }
-                }
-
-                // Refresh client_id and re-fetch track metadata so expired signed/transcoding URLs are replaced.
-                withContext(Dispatchers.IO) {
-                    runCatching { soundCloudClient.clientIdProvider.getBlocking(forceRefresh = true) }
-                }
-
-                var effective = current
-                val refreshedTrack = withTimeoutOrNull(8_000L) {
-                    if (effective.permalinkUrl.startsWith("http")) {
-                        soundCloud.resolveByUrl(effective.permalinkUrl).getOrNull()?.firstOrNull()
-                    } else {
-                        soundCloudClient.fetchTracksByIds(
-                            listOf(effective.id),
-                            currentOAuthToken,
-                            currentRawCookies
-                        )[effective.id]
-                    }
-                }
-                if (refreshedTrack != null && refreshedTrack.transcodingUrl.isNotBlank()) {
-                    effective = effective.copy(
-                        transcodingUrl = refreshedTrack.transcodingUrl,
-                        artworkUrl = effective.artworkUrl.ifBlank { refreshedTrack.artworkUrl },
-                        durationMs = if (effective.durationMs > 0L) effective.durationMs else refreshedTrack.durationMs,
-                        artistId = effective.artistId.ifBlank { refreshedTrack.artistId }
-                    )
-                    _uiState.update { st ->
-                        val patch: (Track) -> Track = { if (it.id == current.id) effective else it }
-                        st.copy(
-                            currentTrack = st.currentTrack?.let(patch),
-                            queue = st.queue.map(patch),
-                            allKnownTracks = st.allKnownTracks + (current.id to effective)
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (err: Exception) {
+                        lastErr = err
+                        android.util.Log.w(
+                            "AmplyViewModel",
+                            "Stream recovery attempt $attempt/$maxStreamRecoveryAttempts failed for ${current.id}: ${err.message}"
                         )
+                        if (attempt >= maxStreamRecoveryAttempts) break
+                        attempt += 1
                     }
                 }
 
-                if (_uiState.value.currentTrack?.id != current.id) return@launch
-                if (effective.transcodingUrl.isBlank()) {
-                    throw IllegalStateException("Пустая ссылка транскодинга после обновления")
-                }
-
-                val freshUrl = soundCloud.resolveStreamUrl(
-                    transcodingUrl = effective.transcodingUrl,
-                    oauthToken = currentOAuthToken,
-                    rawCookies = currentRawCookies
-                ).getOrThrow()
-
-                if (!freshUrl.startsWith("http://", ignoreCase = true) && !freshUrl.startsWith("https://", ignoreCase = true)) {
-                    throw IllegalStateException("Получена некорректная ссылка на поток")
-                }
-
-                val mediaItem = MediaItem.Builder()
-                    .setMediaId(effective.id)
-                    .setUri(freshUrl)
-                    .setMediaMetadata(buildTrackMediaMetadata(effective))
-                    .build()
-
-                val mc = awaitMediaController()
-                if (_uiState.value.currentTrack?.id != current.id) return@launch
-                if (mc == null) {
-                    throw IllegalStateException("Плеер не успел переподключиться")
-                }
-                startMediaItemWithTransition(
-                    mc = mc,
-                    mediaItem = mediaItem,
-                    useCrossfade = false,
-                    fadeDurationMs = 0L,
-                    startPositionMs = savedPositionMs
-                )
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                throw ce
-            } catch (err: Exception) {
-                android.util.Log.e(
-                    "AmplyViewModel",
-                    "Stream recovery attempt $attempt failed for ${current.id}: ${err.message}",
-                    err
-                )
                 if (_uiState.value.currentTrack?.id == current.id) {
                     val offlineFallback = trackCache.getCachedFile(current.id)
                     if (offlineFallback != null) {
@@ -584,22 +831,34 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                                 .setUri(Uri.fromFile(offlineFallback))
                                 .setMediaMetadata(buildTrackMediaMetadata(current))
                                 .build()
-                            runCatching {
-                                startMediaItemWithTransition(
-                                    mc = mc,
-                                    mediaItem = cachedItem,
-                                    useCrossfade = false,
-                                    fadeDurationMs = 0L,
-                                    startPositionMs = savedPositionMs
-                                )
+                            if (runCatching {
+                                    startMediaItemWithTransition(
+                                        mc = mc,
+                                        mediaItem = cachedItem,
+                                        useCrossfade = false,
+                                        fadeDurationMs = 0L,
+                                        startPositionMs = savedPositionMs
+                                    )
+                                }.isSuccess
+                            ) {
+                                handedOffToPlayer = true
+                                pendingAutoResumeOnNetwork = false
                                 return@launch
                             }
                         }
                     }
-                    recoveringTrackId = null
+                    val err = lastErr
                     val s = currentStrings()
                     val friendly = formatUserError(err, message, s.playbackNetworkError)
-                    val isNetworkIssue = SoundCloudClient.isDnsOrOfflineError(err) || SoundCloudClient.isDnsOrOfflineMessage(message)
+                    val isNetworkIssue = SoundCloudClient.isDnsOrOfflineError(err) ||
+                        SoundCloudClient.isDnsOrOfflineMessage(message) ||
+                        SoundCloudClient.isTimeoutError(err) ||
+                        errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                        errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+                    if (isNetworkIssue) {
+                        pendingAutoResumeOnNetwork = true
+                        pendingAutoResumePositionMs = savedPositionMs
+                    }
                     val statusTag = httpStatus?.let { "HTTP $it" } ?: s.playbackSourceError
                     _uiState.update {
                         it.copy(
@@ -607,13 +866,18 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                             isPlaying = false,
                             playbackError = if (isNetworkIssue) {
                                 friendly
-                            } else if (attempt >= maxStreamRecoveryAttempts) {
-                                s.playbackRecoverFailed(statusTag, friendly)
                             } else {
-                                s.playbackStreamFailed(statusTag, friendly)
+                                s.playbackRecoverFailed(statusTag, friendly)
                             }
                         )
                     }
+                }
+            } finally {
+                if (recoveringTrackId == current.id) {
+                    recoveringTrackId = null
+                }
+                if (!handedOffToPlayer) {
+                    AmplyPlaybackBridge.updateTransitioning(false)
                 }
             }
         }
@@ -647,12 +911,14 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun prefetchNextTrackStream(currentTrack: Track, queue: List<Track>, repeatMode: RepeatModeOption) {
+        if (repeatMode == RepeatModeOption.INFINITE) return
+        if (repeatMode == RepeatModeOption.ONCE && _uiState.value.playCountForCurrent < 1) return
         if (queue.size <= 1) return
         val idx = queue.indexOfFirst { it.id == currentTrack.id }
-        val nextTrack = when {
-            idx in 0 until queue.lastIndex -> queue.getOrNull(idx + 1)
-            repeatMode == RepeatModeOption.ALL -> queue.firstOrNull { it.id != currentTrack.id }
-            else -> null
+        val nextTrack = if (idx in 0 until queue.lastIndex) {
+            queue.getOrNull(idx + 1)
+        } else {
+            null
         } ?: return
         if (nextTrack.id == prefetchingTrackId) return
         if (hasFreshPrefetchedUrl(nextTrack.id)) return
@@ -716,9 +982,24 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun syncPlayerProgress(mc: MediaController, ignoreSeekGuard: Boolean = false) {
         if (!isControllerUsable(mc)) return
+        val existingTrack = _uiState.value.currentTrack
+        val mediaItem = runCatching { mc.currentMediaItem }.getOrNull()
+        val mediaId = mediaItem?.mediaId?.takeIf { it.isNotBlank() }
+        val isSwitching = playJob?.isActive == true || recoveringTrackId != null
+        if (mediaItem != null && mediaId != null && (existingTrack == null || (mediaId != existingTrack.id && !isSwitching && runCatching { mc.isPlaying || mc.playWhenReady }.getOrDefault(false)))) {
+            trackFromMediaItem(mediaItem)?.let { restored ->
+                _uiState.update { st ->
+                    st.copy(
+                        currentTrack = restored,
+                        allKnownTracks = st.allKnownTracks + (restored.id to restored),
+                        durationMs = runCatching { mc.duration.takeIf { it > 0L } }.getOrNull()
+                            ?: st.durationMs.coerceAtLeast(restored.durationMs)
+                    )
+                }
+            }
+        }
         val currentTrackId = _uiState.value.currentTrack?.id ?: return
         val snapshot = runCatching {
-            val mediaId = mc.currentMediaItem?.mediaId
             if (mediaId != null && mediaId != currentTrackId) return
             val suppressed = mc.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE
             val actuallyPlaying = mc.isPlaying && !suppressed
@@ -962,6 +1243,10 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onAppBackgrounded() {
+        persistState(sync = true)
+    }
+
     /**
      * Automatically validates session health and retries any queued SoundCloud outbox operations
      * when the app returns to the foreground in signed-in mode.
@@ -976,7 +1261,6 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
             if (mc != null) {
                 mediaController = null
             }
-            _uiState.update { it.copy(isPlaying = false, isBuffering = false) }
             connectMediaSession(getApplication())
         }
 
@@ -1040,6 +1324,9 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                 val activeToken = currentOAuthToken ?: token
                 if (!_uiState.value.isReadOnlyBlocked && _uiState.value.pendingOutboxCount > 0 && activeToken.isNotBlank()) {
                     flushAllOutbox(activeToken)
+                }
+                if (activeToken.isNotBlank()) {
+                    syncCloudPlayHistoryIfPossible(activeToken)
                 }
             } finally {
                 resumeSyncInFlight.set(false)
@@ -1170,6 +1457,9 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         AmplyPlaybackBridge.onSkipPrevious = skipPrevBridge
         AmplyPlaybackBridge.onToggleLike = toggleLikeBridge
         AmplyPlaybackBridge.onStreamSourceError = streamSourceErrorBridge
+        AmplyPlaybackBridge.onTrackEnded = trackEndedBridge
+        AmplyPlaybackBridge.onPlaybackMonitorTick = playbackMonitorTickBridge
+        AmplyPlaybackBridge.hasNextOrAutoMix = true
         AmplyPlaybackBridge.updateTransitionSettings(
             crossfadeMs = effectiveCrossfadeDurationMs(_uiState.value),
             gapless = _uiState.value.gaplessPlayback && !_uiState.value.crossfadeEnabled && _uiState.value.delayBetweenTracksSec <= 0,
@@ -1177,6 +1467,9 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         )
         dev.amply.player.ui.haptics.AmplyHaptics.enabled = _uiState.value.hapticScrubEnabled
         syncMediaSessionLikeState()
+        syncMediaSessionRepeatMode(_uiState.value.repeatMode)
+        syncMediaSessionShuffleMode(_uiState.value.isShuffleEnabled)
+        registerNetworkCallback(application)
         connectMediaSession(application)
         restoreSessionAndSync(application)
         viewModelScope.launch {
@@ -1251,9 +1544,16 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                                     val remainingMs = (dur - pos).coerceAtLeast(0L)
                                     val requestedCrossfadeMs = effectiveCrossfadeDurationMs(st)
                                     val effectiveFadeMs = computeEffectiveCrossfadeMs(requestedCrossfadeMs, dur)
-                                    val preloadWindowMs = maxOf(18_000L, effectiveFadeMs + 12_000L)
-                                    if ((effectiveFadeMs > 0L || st.gaplessPlayback || st.delayBetweenTracksSec > 0) && remainingMs in 1L..preloadWindowMs) {
-                                        prefetchNextTrackStream(currentTrack, st.queue, st.repeatMode)
+                                    val preloadWindowMs = maxOf(45_000L, effectiveFadeMs + 15_000L)
+                                    val idx = st.queue.indexOfFirst { it.id == currentTrackId }
+                                    val shouldHoldForRepeat = st.repeatMode == RepeatModeOption.INFINITE ||
+                                        (st.repeatMode == RepeatModeOption.ONCE && st.playCountForCurrent < 1)
+                                    if (remainingMs in 1L..preloadWindowMs && !shouldHoldForRepeat) {
+                                        if (st.queue.size > 1 && idx in 0 until st.queue.lastIndex) {
+                                            prefetchNextTrackStream(currentTrack, st.queue, st.repeatMode)
+                                        } else if (idx == st.queue.lastIndex) {
+                                            loadAndPlayAutoMix(currentTrack, playImmediately = false)
+                                        }
                                     }
                                     // Strict priority: when crossfade > 0, it overrides gapless and triggers
                                     // the real preloaded overlap right at remainingMs <= effectiveFadeMs.
@@ -1261,15 +1561,13 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                                         effectiveFadeMs >= 300L &&
                                         !AmplyPlaybackBridge.isCrossfadeActive &&
                                         crossfadeAutoTriggeredForId != currentTrackId &&
-                                        st.repeatMode != RepeatModeOption.TWICE &&
+                                        !shouldHoldForRepeat &&
                                         remainingMs in 1L..(effectiveFadeMs + 150L)
                                     ) {
-                                        val idx = st.queue.indexOfFirst { it.id == currentTrackId }
-                                        val nextTrack = when {
-                                            idx in 0 until st.queue.lastIndex -> st.queue.getOrNull(idx + 1)
-                                            st.repeatMode == RepeatModeOption.ALL && st.queue.size > 1 ->
-                                                st.queue.firstOrNull { it.id != currentTrackId }
-                                            else -> null
+                                        val nextTrack = if (idx in 0 until st.queue.lastIndex) {
+                                            st.queue.getOrNull(idx + 1)
+                                        } else {
+                                            null
                                         }
                                         if (nextTrack != null) {
                                             crossfadeAutoTriggeredForId = currentTrackId
@@ -1281,7 +1579,7 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                         }.onFailure { err ->
                             android.util.Log.w("AmplyViewModel", "Tick loop ignored error: ${err.message}")
                         }
-                        if (listeningAccMs >= 1000L) {
+                        if (listeningAccMs >= 5000L) {
                             val addMs = listeningAccMs
                             listeningAccMs = 0L
                             syncActivePlayEventDuration(currentTrackId, trackedPlayedMs)
@@ -1326,6 +1624,8 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun connectMediaSession(app: Application) {
+        reconnectJob?.cancel()
+        reconnectJob = null
         controllerFuture?.let { previous ->
             runCatching { MediaController.releaseFuture(previous) }
         }
@@ -1333,11 +1633,18 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         val newFuture = MediaController.Builder(app, token)
             .setListener(object : MediaController.Listener {
                 override fun onDisconnected(controller: MediaController) {
-                    android.util.Log.w("AmplyViewModel", "MediaController disconnected")
+                    android.util.Log.w("AmplyViewModel", "MediaController disconnected; scheduling reconnect")
                     if (mediaController === controller) {
                         mediaController = null
                     }
-                    _uiState.update { it.copy(isPlaying = false, isBuffering = false) }
+                    // Keep currentTrack intact so the mini-player never disappears on transient disconnects.
+                    reconnectJob?.cancel()
+                    reconnectJob = viewModelScope.launch {
+                        delay(1_000L)
+                        if (!isControllerUsable(mediaController)) {
+                            connectMediaSession(app)
+                        }
+                    }
                 }
             })
             .buildAsync()
@@ -1361,6 +1668,33 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                         }
 
                         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+                                val repeatedId = mediaItem?.mediaId ?: _uiState.value.currentTrack?.id
+                                if (repeatedId != null) {
+                                    runCatching { trackPlaybackProgress(this@apply, 0L, isEnded = true) }
+                                    syncActivePlayEventDuration(repeatedId, trackedPlayedMs)
+                                    resetPlaybackTracker(repeatedId)
+                                }
+                                lastHandledEndTrackId = null
+                                lastHandledEndAtMs = 0L
+                                crossfadeAutoTriggeredForId = null
+                                _positionMs.value = 0L
+                            } else if (mediaItem != null && mediaItem.mediaId.isNotBlank() && playJob?.isActive != true && recoveringTrackId == null) {
+                                val currentId = _uiState.value.currentTrack?.id
+                                if (mediaItem.mediaId != currentId) {
+                                    trackFromMediaItem(mediaItem)?.let { restored ->
+                                        _uiState.update { st ->
+                                            st.copy(
+                                                currentTrack = restored,
+                                                allKnownTracks = st.allKnownTracks + (restored.id to restored),
+                                                durationMs = duration.takeIf { it > 0L }
+                                                    ?: st.durationMs.coerceAtLeast(restored.durationMs)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            syncMediaSessionLikeState()
                             runCatching { syncPlayerProgress(this@apply, ignoreSeekGuard = true) }
                         }
 
@@ -1376,6 +1710,9 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                             runCatching { syncPlayerProgress(this@apply) }
                             if (playbackState == Player.STATE_READY) {
                                 autoMixFailedStreak = 0
+                                pendingAutoResumeOnNetwork = false
+                                pendingAutoResumePositionMs = 0L
+                                AmplyPlaybackBridge.updateTransitioning(false)
                                 _uiState.value.currentTrack?.id?.let { tid ->
                                     streamRetryAttempts.remove(tid)
                                     if (recoveringTrackId == tid) recoveringTrackId = null
@@ -1414,6 +1751,26 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                     })
+                    runCatching {
+                        currentMediaItem?.let { item ->
+                            val current = _uiState.value.currentTrack
+                            if (current == null || (isPlaying && item.mediaId.isNotBlank() && item.mediaId != current.id)) {
+                                trackFromMediaItem(item)?.let { restored ->
+                                    _uiState.update { st ->
+                                        st.copy(
+                                            currentTrack = restored,
+                                            allKnownTracks = st.allKnownTracks + (restored.id to restored),
+                                            durationMs = duration.takeIf { it > 0L } ?: st.durationMs.coerceAtLeast(restored.durationMs)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        syncMediaSessionLikeState()
+                        syncMediaSessionRepeatMode(_uiState.value.repeatMode)
+                        syncMediaSessionShuffleMode(_uiState.value.isShuffleEnabled)
+                        syncPlayerProgress(this, ignoreSeekGuard = true)
+                    }
                 }
             }.onFailure { err ->
                 android.util.Log.e("AmplyViewModel", "Failed to connect MediaController", err)
@@ -1457,6 +1814,17 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun handleTrackEnded() {
+        val currentSnap = _uiState.value.currentTrack
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        if (
+            currentSnap != null &&
+            lastHandledEndTrackId == currentSnap.id &&
+            (nowElapsed - lastHandledEndAtMs) < 1_500L
+        ) {
+            return
+        }
+        lastHandledEndTrackId = currentSnap?.id
+        lastHandledEndAtMs = nowElapsed
         // Post outside ExoPlayer's listener callback stack to avoid re-entrant MediaController crashes.
         viewModelScope.launch {
             runCatching {
@@ -1466,11 +1834,10 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                 val itemMediaId = mc?.takeIf(::isControllerUsable)?.let {
                     runCatching { it.currentMediaItem?.mediaId }.getOrNull()
                 }
-                // Guard against stale STATE_ENDED firing after an auto-crossfade, delay timer, or manual skip already started.
+                // Guard against stale STATE_ENDED firing while an auto-crossfade ramp, delay timer, or manual skip is active.
                 if (
                     current != null && (
-                        crossfadeAutoTriggeredForId == current.id ||
-                            AmplyPlaybackBridge.isCrossfadeActive ||
+                        (crossfadeAutoTriggeredForId == current.id && AmplyPlaybackBridge.isCrossfadeActive) ||
                             AmplyPlaybackBridge.isPendingTrackDelay ||
                             (itemMediaId != null && itemMediaId != current.id)
                         )
@@ -1482,25 +1849,30 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                     syncActivePlayEventDuration(current.id, trackedPlayedMs)
                 }
                 when (state.repeatMode) {
-                    RepeatModeOption.ALL -> {
-                        if (state.queue.size > 1) {
-                            advanceAfterNaturalTrackEnd(state, wrapQueue = true)
-                        } else {
-                            resetPlaybackTracker(current?.id)
-                            runCatching {
-                                mediaController?.takeIf(::isControllerUsable)?.apply {
-                                    seekTo(0L)
-                                    play()
-                                }
+                    RepeatModeOption.INFINITE -> {
+                        // Safety net: ExoPlayer loops natively via REPEAT_MODE_ONE; never advance away from current track.
+                        lastHandledEndTrackId = null
+                        lastHandledEndAtMs = 0L
+                        crossfadeAutoTriggeredForId = null
+                        resetPlaybackTracker(current?.id)
+                        runCatching {
+                            mediaController?.takeIf(::isControllerUsable)?.apply {
+                                repeatMode = Player.REPEAT_MODE_ONE
+                                seekTo(0L)
+                                play()
                             }
                         }
                     }
-                    RepeatModeOption.TWICE -> {
+                    RepeatModeOption.ONCE -> {
                         if (state.playCountForCurrent < 1) {
+                            lastHandledEndTrackId = null
+                            lastHandledEndAtMs = 0L
+                            crossfadeAutoTriggeredForId = null
                             resetPlaybackTracker(current?.id)
-                            _uiState.update { it.copy(playCountForCurrent = it.playCountForCurrent + 1) }
+                            _uiState.update { it.copy(playCountForCurrent = state.playCountForCurrent + 1) }
                             runCatching {
                                 mediaController?.takeIf(::isControllerUsable)?.apply {
+                                    repeatMode = Player.REPEAT_MODE_OFF
                                     seekTo(0L)
                                     play()
                                 }
@@ -1537,7 +1909,13 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (next != null) {
-            playTrackInternal(next, queue, isAutoTransition = false, preserveCollection = true)
+            playTrackInternal(
+                track = next,
+                newQueue = queue,
+                isAutoTransition = false,
+                preserveCollection = true,
+                isNaturalAdvance = true
+            )
         } else {
             loadAndPlayAutoMix(current, playImmediately = true)
         }
@@ -1554,8 +1932,15 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                     activeOverlay = OverlayRoute.NONE,
                     searchQuery = "",
                     searchResults = emptyList(),
+                    searchTracksNextHref = null,
+                    searchArtistsResults = emptyList(),
+                    searchArtistsNextHref = null,
+                    searchCollectionsResults = emptyList(),
+                    searchCollectionsNextHref = null,
                     isSearching = false,
-                    searchError = null
+                    isLoadingMoreSearch = false,
+                    searchError = null,
+                    searchLoadMoreError = null
                 )
             }
             return
@@ -1591,13 +1976,20 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     searchQuery = query,
                     searchResults = emptyList(),
+                    searchTracksNextHref = null,
+                    searchArtistsResults = emptyList(),
+                    searchArtistsNextHref = null,
+                    searchCollectionsResults = emptyList(),
+                    searchCollectionsNextHref = null,
                     isSearching = false,
-                    searchError = null
+                    isLoadingMoreSearch = false,
+                    searchError = null,
+                    searchLoadMoreError = null
                 )
             }
             return
         }
-        _uiState.update { it.copy(searchQuery = query, searchError = null) }
+        _uiState.update { it.copy(searchQuery = query, searchError = null, searchLoadMoreError = null) }
         if (trimmed.length >= 2) {
             val reqGen = searchGeneration.incrementAndGet()
             searchJob = viewModelScope.launch {
@@ -1616,8 +2008,15 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     searchResults = emptyList(),
+                    searchTracksNextHref = null,
+                    searchArtistsResults = emptyList(),
+                    searchArtistsNextHref = null,
+                    searchCollectionsResults = emptyList(),
+                    searchCollectionsNextHref = null,
                     isSearching = false,
-                    searchError = null
+                    isLoadingMoreSearch = false,
+                    searchError = null,
+                    searchLoadMoreError = null
                 )
             }
             return
@@ -1640,32 +2039,67 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
             }
             persistState()
         }
-        _uiState.update { it.copy(isSearching = true, searchError = null) }
+        _uiState.update {
+            it.copy(
+                isSearching = true,
+                isLoadingMoreSearch = false,
+                searchError = null,
+                searchLoadMoreError = null
+            )
+        }
         try {
-            val result = soundCloud.searchTracksWithAvatars(q, limit = 25)
+            val (tracksResult, artistsResult, collectionsResult) = coroutineScope {
+                val tDef = async { soundCloud.searchTracksWithAvatars(q, limit = 50) }
+                val aDef = async { soundCloud.searchUsers(q, limit = 50) }
+                val cDef = async { soundCloud.searchCollections(q, limit = 50) }
+                Triple(tDef.await(), aDef.await(), cDef.await())
+            }
             if (reqGen != searchGeneration.get() || !_uiState.value.searchQuery.trim().equals(q, ignoreCase = true)) {
                 return
             }
-            result.onSuccess { payload ->
-                val tracks = payload.tracks.distinctBy { it.id }
+            val anySuccess = tracksResult.isSuccess || artistsResult.isSuccess || collectionsResult.isSuccess
+            if (anySuccess) {
+                val tracksPayload = tracksResult.getOrNull()
+                val artistsPayload = artistsResult.getOrNull()
+                val collectionsPayload = collectionsResult.getOrNull()
+                val tracks = tracksPayload?.tracks.orEmpty().distinctBy { it.id }
+                val artists = artistsPayload?.items.orEmpty().distinctBy { it.id }
+                val collections = collectionsPayload?.items.orEmpty().distinctBy { it.id }
                 _uiState.update { state ->
                     if (reqGen != searchGeneration.get() || !state.searchQuery.trim().equals(q, ignoreCase = true)) {
                         return@update state
                     }
                     val merged = state.allKnownTracks.toMutableMap()
                     tracks.forEach { merged[it.id] = it }
+                    val extraAvatarsById = artists.mapNotNull { a ->
+                        a.avatarUrl.takeIf { it.isNotBlank() }?.let { a.id to it }
+                    }.toMap()
+                    val extraAvatarsByName = artists.mapNotNull { a ->
+                        a.avatarUrl.takeIf { it.isNotBlank() }?.let { a.name to it }
+                    }.toMap()
+                    val extraIdsByName = artists.associate { it.name.trim().lowercase() to it.id }
+                    val isTotallyEmpty = tracks.isEmpty() && artists.isEmpty() && collections.isEmpty()
                     state.copy(
                         isSearching = false,
                         searchResults = tracks,
+                        searchTracksNextHref = tracksPayload?.nextHref,
+                        searchArtistsResults = artists,
+                        searchArtistsNextHref = artistsPayload?.nextHref,
+                        searchCollectionsResults = collections,
+                        searchCollectionsNextHref = collectionsPayload?.nextHref,
                         allKnownTracks = merged,
-                        artistAvatarsById = state.artistAvatarsById + payload.artistAvatarsById,
-                        artistArtworks = state.artistArtworks + payload.artistAvatarsByName,
-                        artistIdByName = state.artistIdByName + payload.artistIdsByName,
-                        searchError = if (tracks.isEmpty()) currentStrings().searchNoResultsFor(q) else null
+                        artistAvatarsById = state.artistAvatarsById + tracksPayload?.artistAvatarsById.orEmpty() + extraAvatarsById,
+                        artistArtworks = state.artistArtworks + tracksPayload?.artistAvatarsByName.orEmpty() + extraAvatarsByName,
+                        artistIdByName = state.artistIdByName + tracksPayload?.artistIdsByName.orEmpty() + extraIdsByName,
+                        searchError = if (isTotallyEmpty) currentStrings().searchNoResultsFor(q) else null
                     )
                 }
                 persistState()
-            }.onFailure { err ->
+            } else {
+                val err = tracksResult.exceptionOrNull()
+                    ?: artistsResult.exceptionOrNull()
+                    ?: collectionsResult.exceptionOrNull()
+                    ?: IllegalStateException("Search failed")
                 _uiState.update { state ->
                     if (reqGen != searchGeneration.get() || !state.searchQuery.trim().equals(q, ignoreCase = true)) {
                         return@update state
@@ -1683,6 +2117,103 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
             }
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
+        }
+    }
+
+    fun loadMoreSearch(filterIndex: Int) {
+        val state = _uiState.value
+        if (state.isSearching || state.isLoadingMoreSearch) return
+        val reqGen = searchGeneration.get()
+        val querySnapshot = state.searchQuery.trim()
+        if (querySnapshot.isEmpty()) return
+
+        val nextUrl = when (filterIndex) {
+            0 -> state.searchTracksNextHref
+            1 -> state.searchArtistsNextHref
+            else -> state.searchCollectionsNextHref
+        } ?: return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMoreSearch = true, searchLoadMoreError = null) }
+            try {
+                when (filterIndex) {
+                    0 -> {
+                        val res = soundCloud.searchTracksPage(nextUrl)
+                        if (reqGen != searchGeneration.get()) return@launch
+                        res.onSuccess { page ->
+                            _uiState.update { cur ->
+                                val mergedTracks = (cur.searchResults + page.tracks).distinctBy { it.id }
+                                val mergedKnown = cur.allKnownTracks.toMutableMap()
+                                page.tracks.forEach { mergedKnown[it.id] = it }
+                                cur.copy(
+                                    searchResults = mergedTracks,
+                                    searchTracksNextHref = page.nextHref?.takeIf { it != nextUrl },
+                                    allKnownTracks = mergedKnown,
+                                    artistAvatarsById = cur.artistAvatarsById + page.artistAvatarsById,
+                                    artistArtworks = cur.artistArtworks + page.artistAvatarsByName,
+                                    artistIdByName = cur.artistIdByName + page.artistIdsByName,
+                                    searchLoadMoreError = null
+                                )
+                            }
+                        }.onFailure { err ->
+                            val s = currentStrings()
+                            _uiState.update {
+                                it.copy(searchLoadMoreError = formatUserError(err, fallback = s.searchLoadMoreError))
+                            }
+                        }
+                    }
+                    1 -> {
+                        val res = soundCloud.searchUsersPage(nextUrl)
+                        if (reqGen != searchGeneration.get()) return@launch
+                        res.onSuccess { page ->
+                            _uiState.update { cur ->
+                                val mergedArtists = (cur.searchArtistsResults + page.items).distinctBy { it.id }
+                                val extraAvatarsById = page.items.mapNotNull { a ->
+                                    a.avatarUrl.takeIf { it.isNotBlank() }?.let { a.id to it }
+                                }.toMap()
+                                val extraAvatarsByName = page.items.mapNotNull { a ->
+                                    a.avatarUrl.takeIf { it.isNotBlank() }?.let { a.name to it }
+                                }.toMap()
+                                val extraIdsByName = page.items.associate { it.name.trim().lowercase() to it.id }
+                                cur.copy(
+                                    searchArtistsResults = mergedArtists,
+                                    searchArtistsNextHref = page.nextHref?.takeIf { it != nextUrl },
+                                    artistAvatarsById = cur.artistAvatarsById + extraAvatarsById,
+                                    artistArtworks = cur.artistArtworks + extraAvatarsByName,
+                                    artistIdByName = cur.artistIdByName + extraIdsByName,
+                                    searchLoadMoreError = null
+                                )
+                            }
+                        }.onFailure { err ->
+                            val s = currentStrings()
+                            _uiState.update {
+                                it.copy(searchLoadMoreError = formatUserError(err, fallback = s.searchLoadMoreError))
+                            }
+                        }
+                    }
+                    else -> {
+                        val res = soundCloud.searchCollectionsPage(nextUrl)
+                        if (reqGen != searchGeneration.get()) return@launch
+                        res.onSuccess { page ->
+                            _uiState.update { cur ->
+                                val mergedCols = (cur.searchCollectionsResults + page.items).distinctBy { it.id }
+                                cur.copy(
+                                    searchCollectionsResults = mergedCols,
+                                    searchCollectionsNextHref = page.nextHref?.takeIf { it != nextUrl },
+                                    searchLoadMoreError = null
+                                )
+                            }
+                        }.onFailure { err ->
+                            val s = currentStrings()
+                            _uiState.update {
+                                it.copy(searchLoadMoreError = formatUserError(err, fallback = s.searchLoadMoreError))
+                            }
+                        }
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isLoadingMoreSearch = false) }
+            }
         }
     }
 
@@ -1720,9 +2251,21 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         isAutoTransition: Boolean,
         collectionId: String? = null,
         preserveCollection: Boolean = false,
-        keepShuffle: Boolean = false
+        keepShuffle: Boolean = false,
+        isNaturalAdvance: Boolean = false
     ) {
         if (track.id.isBlank()) return
+        if (track.isUnavailable || (track.transcodingUrl.isBlank() && !track.permalinkUrl.startsWith("http") && trackCache.getCachedFile(track.id) == null)) {
+            _uiState.update { it.copy(playbackError = currentStrings().trackUnavailableTapError) }
+            return
+        }
+        val isAutoOrAdvance = isAutoTransition || isNaturalAdvance
+        if (!isAutoOrAdvance) {
+            pendingAutoResumeOnNetwork = false
+            pendingAutoResumePositionMs = 0L
+        }
+        lastHandledEndTrackId = null
+        lastHandledEndAtMs = 0L
         cancelPendingTrackDelay()
         streamRecoveryJob?.cancel()
         streamRecoveryJob = null
@@ -1767,7 +2310,8 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         resetPlaybackTracker(track.id)
 
         _uiState.update { state ->
-            val updatedRecent = (listOf(track) + state.recentlyPlayed.filterNot { it.id == track.id }).take(25)
+            val updatedRecent = (listOf(track) + state.recentlyPlayed.filterNot { it.id == track.id })
+                .take(AmplyStorage.MAX_RECENTLY_PLAYED)
             val merged = state.allKnownTracks + (track.id to track)
             // Never write track.artworkUrl into artistArtworks/artistAvatarsById!
             // Only record name -> artistId mapping when SoundCloud provided a numeric user ID.
@@ -1783,15 +2327,25 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                 preserveCollection -> state.activeCollectionId
                 else -> null
             }
-            val nextShuffleEnabled = when {
-                keepShuffle -> state.isShuffleEnabled
-                newQueue != null -> false
-                else -> state.isShuffleEnabled
+            // Keep Shuffle enabled across manual skips, track switches, and auto-advances until user turns it off.
+            val nextShuffleEnabled = state.isShuffleEnabled
+            val finalQueue = if (newQueue != null && nextShuffleEnabled && !isAutoOrAdvance && !keepShuffle && dedupedQueue.size > 1) {
+                val trackPos = dedupedQueue.indexOfFirst { it.id == track.id }
+                if (trackPos in 0 until dedupedQueue.lastIndex) {
+                    val prefix = dedupedQueue.subList(0, trackPos + 1)
+                    val tail = dedupedQueue.subList(trackPos + 1, dedupedQueue.size)
+                    unshuffledQueueTail = tail.toList()
+                    prefix + tail.shuffled()
+                } else {
+                    dedupedQueue
+                }
+            } else {
+                dedupedQueue
             }
 
             state.copy(
                 currentTrack = track,
-                queue = dedupedQueue,
+                queue = finalQueue,
                 recentlyPlayed = updatedRecent,
                 allKnownTracks = merged,
                 artistIdByName = updatedArtistIds,
@@ -1806,6 +2360,7 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                 isBuffering = true
             )
         }
+        syncMediaSessionShuffleMode(_uiState.value.isShuffleEnabled)
         _positionMs.value = 0L
         persistState()
 
@@ -1821,7 +2376,8 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
 
         // Manual switch / skip: immediately cancel any in-flight prefetch and crossfade so
         // rapid taps never pile up competing coroutines or leave a smeared fade tail.
-        if (!isAutoTransition) {
+        // Natural track advance preserves prefetched URLs and avoids pausing the foreground service.
+        if (!isAutoOrAdvance) {
             prefetchJob?.cancel()
             prefetchingTrackId = null
             AmplyPlaybackBridge.cancelCrossfade()
@@ -1835,13 +2391,23 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Prefetch related tracks quietly when entering the last item in the queue.
+        // Prefetch related tracks quietly when entering the last item in the queue (unless repeating).
         val trackIdx = dedupedQueue.indexOfFirst { it.id == track.id }
-        if (trackIdx >= 0 && trackIdx == dedupedQueue.lastIndex) {
+        if (
+            trackIdx >= 0 &&
+            trackIdx == dedupedQueue.lastIndex &&
+            _uiState.value.repeatMode == RepeatModeOption.OFF
+        ) {
             loadAndPlayAutoMix(track, playImmediately = false)
         }
 
+        if (isAutoOrAdvance || _uiState.value.isPlaying) {
+            ensurePlaybackServiceStarted(getApplication())
+        }
+        syncMediaSessionLikeState()
+        AmplyPlaybackBridge.updateTransitioning(true)
         playJob = viewModelScope.launch {
+            var startedPlayer = false
             try {
                 // Fast path: play directly from verified atomic TrackCache when available.
                 val cachedLocal = trackCache.getCachedFile(track.id)
@@ -1855,6 +2421,7 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                             .build()
                         runCatching {
                             startMediaItemWithTransition(mc, mediaItem, useCrossfade, fadeDurationMs)
+                            startedPlayer = true
                         }.onFailure { err ->
                             runCatching { mc.volume = 1f }
                             android.util.Log.e("AmplyViewModel", "Failed to start cached MediaItem for ${track.id}", err)
@@ -1974,6 +2541,7 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
 
                     runCatching {
                         startMediaItemWithTransition(mc, mediaItem, useCrossfade, fadeDurationMs)
+                        startedPlayer = true
                     }.onFailure { err ->
                         runCatching { mc.volume = 1f }
                         android.util.Log.e("AmplyViewModel", "Failed to start MediaItem for ${track.id}", err)
@@ -1997,9 +2565,26 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                                 .setMediaMetadata(buildTrackMediaMetadata(effectiveTrack))
                                 .build()
                             if (runCatching { startMediaItemWithTransition(mc, cachedItem, useCrossfade, fadeDurationMs) }.isSuccess) {
+                                startedPlayer = true
                                 return@onFailure
                             }
                         }
+                    }
+                    val isTransientNetwork = SoundCloudClient.isDnsOrOfflineError(err) || SoundCloudClient.isTimeoutError(err)
+                    if (isAutoOrAdvance && isTransientNetwork && _uiState.value.currentTrack?.id == track.id) {
+                        if (tryScheduleStreamRecovery(
+                                mediaId = track.id,
+                                positionMs = 0L,
+                                errorCode = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                                httpStatus = null,
+                                message = err.message
+                            )
+                        ) {
+                            startedPlayer = true
+                            return@onFailure
+                        }
+                        pendingAutoResumeOnNetwork = true
+                        pendingAutoResumePositionMs = 0L
                     }
                     android.util.Log.w("AmplyViewModel", "Stream resolve failed for ${track.id}: ${err.message}")
                     val s = currentStrings()
@@ -2032,6 +2617,10 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                             s.playbackSwitchFailed(friendly)
                         }
                     )
+                }
+            } finally {
+                if (!startedPlayer && recoveringTrackId == null && _uiState.value.currentTrack?.id == track.id) {
+                    AmplyPlaybackBridge.updateTransitioning(false)
                 }
             }
         }
@@ -2098,6 +2687,7 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         if (state.isShuffleEnabled && state.activeCollectionId == collectionId) {
             _uiState.update { it.copy(isShuffleEnabled = false) }
             unshuffledQueueTail = null
+            syncMediaSessionShuffleMode(false)
             persistState()
             return
         }
@@ -2115,6 +2705,7 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         val shuffled = unique.shuffled()
         val first = shuffled.first()
         _uiState.update { it.copy(isShuffleEnabled = true) }
+        syncMediaSessionShuffleMode(true)
         playTrackInternal(
             track = first,
             newQueue = shuffled,
@@ -2165,12 +2756,16 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         // Instant zero-overlap swap (manual switches, gapless, first track, recovery, or fallback).
         AmplyPlaybackBridge.cancelCrossfade()
         if (startPositionMs <= 0L && AmplyPlaybackBridge.playPreloadedIfReady(mediaItem)) {
+            syncMediaSessionLikeState()
+            ensurePlaybackServiceStarted(getApplication())
             return
         }
         runCatching { mc.volume = 1f }
         mc.setMediaItem(mediaItem, startPositionMs.coerceAtLeast(0L))
         mc.prepare()
         mc.play()
+        syncMediaSessionLikeState()
+        ensurePlaybackServiceStarted(getApplication())
     }
 
     /**
@@ -2212,6 +2807,7 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                 queue = prefix + updatedTail
             )
         }
+        syncMediaSessionShuffleMode(_uiState.value.isShuffleEnabled)
         persistState()
     }
 
@@ -2446,7 +3042,10 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
             }
             runCatching {
                 if (!targetPlaying) {
+                    pendingAutoResumeOnNetwork = false
+                    pendingAutoResumePositionMs = 0L
                     AmplyPlaybackBridge.cancelCrossfade()
+                    AmplyPlaybackBridge.updateTransitioning(false)
                     mc.volume = 1f
                     mc.pause()
                 } else {
@@ -2455,6 +3054,7 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                         mc.seekTo(0L)
                     }
                     mc.play()
+                    ensurePlaybackServiceStarted(getApplication())
                 }
             }.onFailure { err ->
                 optimisticIsPlaying = null
@@ -2483,14 +3083,24 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cycleRepeatMode() {
+        val next = when (_uiState.value.repeatMode) {
+            RepeatModeOption.OFF -> RepeatModeOption.ONCE
+            RepeatModeOption.ONCE -> RepeatModeOption.INFINITE
+            RepeatModeOption.INFINITE -> RepeatModeOption.OFF
+        }
         _uiState.update { state ->
-            val next = when (state.repeatMode) {
-                RepeatModeOption.OFF -> RepeatModeOption.TWICE
-                RepeatModeOption.TWICE -> RepeatModeOption.ALL
-                RepeatModeOption.ALL -> RepeatModeOption.OFF
-            }
             state.copy(repeatMode = next, playCountForCurrent = 0)
         }
+        if (next != RepeatModeOption.OFF) {
+            cancelPendingTrackDelay()
+            crossfadeAutoTriggeredForId = null
+            if (next == RepeatModeOption.INFINITE) {
+                prefetchJob?.cancel()
+                prefetchingTrackId = null
+                AmplyPlaybackBridge.cancelCrossfade()
+            }
+        }
+        syncMediaSessionRepeatMode(next)
         persistState()
     }
 
@@ -4075,7 +4685,8 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                         _activeArtistProfile.update { profile ->
                             profile?.copy(
                                 uploads = profile.uploads.map { if (it.id == track.id) it.copy(artworkUrl = art) else it },
-                                reposts = profile.reposts.map { if (it.id == track.id) it.copy(artworkUrl = art) else it }
+                                reposts = profile.reposts.map { if (it.id == track.id) it.copy(artworkUrl = art) else it },
+                                likes = profile.likes.map { if (it.id == track.id) it.copy(artworkUrl = art) else it }
                             )
                         }
                     }
@@ -4108,6 +4719,19 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
     private var lastRequestedArtistPermalink: String = ""
     private var lastRequestedArtistFallback: List<Track> = emptyList()
 
+    private data class CachedArtistLikes(
+        val items: List<Track>,
+        val nextHref: String?,
+        val isHidden: Boolean,
+        val cachedAtMs: Long = android.os.SystemClock.elapsedRealtime()
+    )
+
+    private val artistLikesCacheTtlMs = 5 * 60_000L
+
+    private val artistLikesCache = object : LinkedHashMap<String, CachedArtistLikes>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedArtistLikes>?): Boolean = size > 12
+    }
+
     fun openArtistProfile(
         artistName: String,
         trackPermalinkUrl: String = "",
@@ -4119,7 +4743,9 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         lastRequestedArtistPermalink = trackPermalinkUrl
         lastRequestedArtistFallback = fallbackTracks
         val key = "${artistName.trim().lowercase()}|${trackPermalinkUrl.trim()}"
-        if (_activeArtistProfile.value != null && lastLoadedArtistKey == key) return
+        val active = _activeArtistProfile.value
+        val hasTabErrors = active != null && (active.uploadsError != null || active.playlistsError != null || active.repostsError != null)
+        if (active != null && lastLoadedArtistKey == key && !hasTabErrors) return
         loadSoundCloudArtistProfile(artistName, trackPermalinkUrl, fallbackTracks)
     }
 
@@ -4229,6 +4855,70 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun ensureArtistLikesLoaded() {
+        val profile = _activeArtistProfile.value ?: return
+        val userId = profile.id.trim()
+        if (userId.isEmpty() || profile.likesLoaded) return
+        val likesTab = dev.amply.player.model.AmplyProfileTab.LIKES
+        if (likesTab in _loadingMoreArtistTabs.value) return
+
+        artistLikesCache[userId]?.let { cached ->
+            val ageMs = android.os.SystemClock.elapsedRealtime() - cached.cachedAtMs
+            val isFresh = ageMs in 0L..artistLikesCacheTtlMs
+            val isValidCache = cached.items.isNotEmpty() || cached.isHidden
+            if (isFresh && isValidCache) {
+                _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == userId }?.copy(
+                    likes = cached.items,
+                    likesNextHref = cached.nextHref,
+                    likesError = null,
+                    likesLoaded = true,
+                    likesHidden = cached.isHidden
+                )
+                return
+            } else {
+                artistLikesCache.remove(userId)
+            }
+        }
+
+        viewModelScope.launch {
+            _loadingMoreArtistTabs.value = _loadingMoreArtistTabs.value + likesTab
+            try {
+                val result = soundCloudClient.fetchArtistLikesWithFallbacks(
+                    userId = userId,
+                    fallbackAvatar = profile.avatarUrl,
+                    oauthToken = currentOAuthToken,
+                    rawCookies = currentRawCookies
+                )
+                if (result.error == null) {
+                    val distinctItems = result.page.items.distinctBy { it.id }
+                    if (distinctItems.isNotEmpty() || result.isHidden) {
+                        artistLikesCache[userId] = CachedArtistLikes(
+                            items = distinctItems,
+                            nextHref = result.page.nextHref,
+                            isHidden = result.isHidden
+                        )
+                    }
+                    _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == userId }?.copy(
+                        likes = distinctItems,
+                        likesNextHref = result.page.nextHref,
+                        likesError = null,
+                        likesLoaded = true,
+                        likesHidden = result.isHidden
+                    )
+                } else {
+                    val s = currentStrings()
+                    _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == userId }?.copy(
+                        likesError = formatUserError(result.error, fallback = s.playbackNetworkError),
+                        likesLoaded = true,
+                        likesHidden = false
+                    )
+                }
+            } finally {
+                _loadingMoreArtistTabs.value = _loadingMoreArtistTabs.value - likesTab
+            }
+        }
+    }
+
     fun loadMoreArtistTab(tab: dev.amply.player.model.AmplyProfileTab) {
         val profile = _activeArtistProfile.value ?: return
         if (tab in _loadingMoreArtistTabs.value) return
@@ -4236,79 +4926,113 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
             dev.amply.player.model.AmplyProfileTab.UPLOADS -> profile.uploadsNextHref
             dev.amply.player.model.AmplyProfileTab.PLAYLISTS -> profile.playlistsNextHref
             dev.amply.player.model.AmplyProfileTab.REPOSTS -> profile.repostsNextHref
+            dev.amply.player.model.AmplyProfileTab.LIKES -> profile.likesNextHref
         } ?: return
 
         viewModelScope.launch {
             _loadingMoreArtistTabs.value = _loadingMoreArtistTabs.value + tab
-            when (tab) {
-                dev.amply.player.model.AmplyProfileTab.UPLOADS -> {
-                    val res = soundCloudClient.fetchArtistUploadsPage(
-                        nextHref,
-                        profile.avatarUrl,
-                        currentOAuthToken,
-                        currentRawCookies
-                    )
-                    res.onSuccess { page ->
-                        _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == profile.id }?.let { cur ->
-                            cur.copy(
-                                uploads = (cur.uploads + page.items).distinctBy { it.id },
-                                uploadsNextHref = page.nextHref,
-                                uploadsError = null
+            try {
+                when (tab) {
+                    dev.amply.player.model.AmplyProfileTab.UPLOADS -> {
+                        val res = soundCloudClient.fetchArtistUploadsPage(
+                            nextHref,
+                            profile.avatarUrl,
+                            currentOAuthToken,
+                            currentRawCookies
+                        )
+                        res.onSuccess { page ->
+                            _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == profile.id }?.let { cur ->
+                                cur.copy(
+                                    uploads = (cur.uploads + page.items).distinctBy { it.id },
+                                    uploadsNextHref = page.nextHref,
+                                    uploadsError = null
+                                )
+                            }
+                        }.onFailure { err ->
+                            val s = currentStrings()
+                            _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == profile.id }?.copy(
+                                uploadsError = formatUserError(err, fallback = s.playbackNetworkError)
                             )
                         }
-                    }.onFailure { err ->
-                        val s = currentStrings()
-                        _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == profile.id }?.copy(
-                            uploadsError = formatUserError(err, fallback = s.playbackNetworkError)
-                        )
                     }
-                }
-                dev.amply.player.model.AmplyProfileTab.PLAYLISTS -> {
-                    val res = soundCloudClient.fetchArtistPlaylistsPage(
-                        nextHref,
-                        profile.avatarUrl,
-                        currentOAuthToken,
-                        currentRawCookies
-                    )
-                    res.onSuccess { page ->
-                        _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == profile.id }?.let { cur ->
-                            cur.copy(
-                                playlists = (cur.playlists + page.items).distinctBy { it.id },
-                                playlistsNextHref = page.nextHref,
-                                playlistsError = null
+                    dev.amply.player.model.AmplyProfileTab.PLAYLISTS -> {
+                        val res = soundCloudClient.fetchArtistPlaylistsPage(
+                            nextHref,
+                            profile.avatarUrl,
+                            currentOAuthToken,
+                            currentRawCookies
+                        )
+                        res.onSuccess { page ->
+                            _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == profile.id }?.let { cur ->
+                                cur.copy(
+                                    playlists = (cur.playlists + page.items).distinctBy { it.id },
+                                    playlistsNextHref = page.nextHref,
+                                    playlistsError = null
+                                )
+                            }
+                        }.onFailure { err ->
+                            val s = currentStrings()
+                            _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == profile.id }?.copy(
+                                playlistsError = formatUserError(err, fallback = s.playbackNetworkError)
                             )
                         }
-                    }.onFailure { err ->
-                        val s = currentStrings()
-                        _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == profile.id }?.copy(
-                            playlistsError = formatUserError(err, fallback = s.playbackNetworkError)
-                        )
                     }
-                }
-                dev.amply.player.model.AmplyProfileTab.REPOSTS -> {
-                    val res = soundCloudClient.fetchArtistRepostsPage(
-                        nextHref,
-                        profile.avatarUrl,
-                        currentOAuthToken,
-                        currentRawCookies
-                    )
-                    res.onSuccess { page ->
-                        _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == profile.id }?.let { cur ->
-                            cur.copy(
-                                reposts = (cur.reposts + page.items).distinctBy { it.id },
-                                repostsNextHref = page.nextHref,
-                                repostsError = null
+                    dev.amply.player.model.AmplyProfileTab.REPOSTS -> {
+                        val res = soundCloudClient.fetchArtistRepostsPage(
+                            nextHref,
+                            profile.avatarUrl,
+                            currentOAuthToken,
+                            currentRawCookies
+                        )
+                        res.onSuccess { page ->
+                            _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == profile.id }?.let { cur ->
+                                cur.copy(
+                                    reposts = (cur.reposts + page.items).distinctBy { it.id },
+                                    repostsNextHref = page.nextHref,
+                                    repostsError = null
+                                )
+                            }
+                        }.onFailure { err ->
+                            val s = currentStrings()
+                            _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == profile.id }?.copy(
+                                repostsError = formatUserError(err, fallback = s.playbackNetworkError)
                             )
                         }
-                    }.onFailure { err ->
-                        val s = currentStrings()
-                        _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == profile.id }?.copy(
-                            repostsError = formatUserError(err, fallback = s.playbackNetworkError)
+                    }
+                    dev.amply.player.model.AmplyProfileTab.LIKES -> {
+                        val res = soundCloudClient.fetchArtistLikesPage(
+                            nextHref,
+                            profile.avatarUrl,
+                            currentOAuthToken,
+                            currentRawCookies
                         )
+                        res.onSuccess { page ->
+                            _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == profile.id }?.let { cur ->
+                                val merged = (cur.likes + page.items).distinctBy { it.id }
+                                artistLikesCache[profile.id] = CachedArtistLikes(
+                                    items = merged,
+                                    nextHref = page.nextHref,
+                                    isHidden = false
+                                )
+                                cur.copy(
+                                    likes = merged,
+                                    likesNextHref = page.nextHref,
+                                    likesError = null,
+                                    likesLoaded = true,
+                                    likesHidden = false
+                                )
+                            }
+                        }.onFailure { err ->
+                            val s = currentStrings()
+                            _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == profile.id }?.copy(
+                                likesError = formatUserError(err, fallback = s.playbackNetworkError)
+                            )
+                        }
                     }
                 }
+            } finally {
+                _loadingMoreArtistTabs.value = _loadingMoreArtistTabs.value - tab
             }
-            _loadingMoreArtistTabs.value = _loadingMoreArtistTabs.value - tab
         }
     }
 
@@ -4318,63 +5042,99 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         val userId = profile.id
         viewModelScope.launch {
             _loadingMoreArtistTabs.value = _loadingMoreArtistTabs.value + tab
-            when (tab) {
-                dev.amply.player.model.AmplyProfileTab.UPLOADS -> {
-                    val res = soundCloudClient.fetchArtistUploadsPage(
-                        "https://api-v2.soundcloud.com/users/$userId/tracks?limit=50&linked_partitioning=1&app_locale=en",
-                        profile.avatarUrl,
-                        currentOAuthToken,
-                        currentRawCookies
-                    )
-                    res.onSuccess { page ->
-                        _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == userId }?.copy(
-                            uploads = page.items,
-                            uploadsNextHref = page.nextHref,
-                            uploadsError = null
+            try {
+                when (tab) {
+                    dev.amply.player.model.AmplyProfileTab.UPLOADS -> {
+                        val res = soundCloudClient.fetchArtistUploadsPage(
+                            "https://api-v2.soundcloud.com/users/$userId/tracks?limit=50&linked_partitioning=1&app_locale=en",
+                            profile.avatarUrl,
+                            currentOAuthToken,
+                            currentRawCookies
                         )
-                    }.onFailure { err ->
-                        val s = currentStrings()
+                        res.onSuccess { page ->
+                            _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == userId }?.copy(
+                                uploads = page.items,
+                                uploadsNextHref = page.nextHref,
+                                uploadsError = null
+                            )
+                        }.onFailure { err ->
+                            val s = currentStrings()
+                            _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == userId }?.copy(
+                                uploadsError = formatUserError(err, fallback = s.playbackNetworkError)
+                            )
+                        }
+                    }
+                    dev.amply.player.model.AmplyProfileTab.PLAYLISTS -> {
+                        val (page, errMsg) = soundCloudClient.fetchArtistPlaylistsWithFallbacks(
+                            userId = userId,
+                            expectedCount = profile.playlistCount,
+                            fallbackAvatar = profile.avatarUrl,
+                            oauthToken = currentOAuthToken,
+                            rawCookies = currentRawCookies
+                        )
                         _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == userId }?.copy(
-                            uploadsError = formatUserError(err, fallback = s.playbackNetworkError)
+                            playlists = page.items,
+                            playlistsNextHref = page.nextHref,
+                            playlistsError = errMsg?.let { formatUserError(rawMessage = it, fallback = it) }
                         )
                     }
-                }
-                dev.amply.player.model.AmplyProfileTab.PLAYLISTS -> {
-                    val (page, errMsg) = soundCloudClient.fetchArtistPlaylistsWithFallbacks(
-                        userId = userId,
-                        expectedCount = profile.playlistCount,
-                        fallbackAvatar = profile.avatarUrl,
-                        oauthToken = currentOAuthToken,
-                        rawCookies = currentRawCookies
-                    )
-                    _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == userId }?.copy(
-                        playlists = page.items,
-                        playlistsNextHref = page.nextHref,
-                        playlistsError = errMsg?.let { formatUserError(rawMessage = it, fallback = it) }
-                    )
-                }
-                dev.amply.player.model.AmplyProfileTab.REPOSTS -> {
-                    val res = soundCloudClient.fetchArtistRepostsPage(
-                        "https://api-v2.soundcloud.com/stream/users/$userId/reposts?limit=30&app_locale=en",
-                        profile.avatarUrl,
-                        currentOAuthToken,
-                        currentRawCookies
-                    )
-                    res.onSuccess { page ->
-                        _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == userId }?.copy(
-                            reposts = page.items,
-                            repostsNextHref = page.nextHref,
-                            repostsError = null
+                    dev.amply.player.model.AmplyProfileTab.REPOSTS -> {
+                        val res = soundCloudClient.fetchArtistRepostsPage(
+                            "https://api-v2.soundcloud.com/stream/users/$userId/reposts?limit=50&app_locale=en",
+                            profile.avatarUrl,
+                            currentOAuthToken,
+                            currentRawCookies
                         )
-                    }.onFailure { err ->
-                        val s = currentStrings()
-                        _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == userId }?.copy(
-                            repostsError = formatUserError(err, fallback = s.playbackNetworkError)
+                        res.onSuccess { page ->
+                            _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == userId }?.copy(
+                                reposts = page.items,
+                                repostsNextHref = page.nextHref,
+                                repostsError = null
+                            )
+                        }.onFailure { err ->
+                            val s = currentStrings()
+                            _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == userId }?.copy(
+                                repostsError = formatUserError(err, fallback = s.playbackNetworkError)
+                            )
+                        }
+                    }
+                    dev.amply.player.model.AmplyProfileTab.LIKES -> {
+                        artistLikesCache.remove(userId)
+                        val result = soundCloudClient.fetchArtistLikesWithFallbacks(
+                            userId = userId,
+                            fallbackAvatar = profile.avatarUrl,
+                            oauthToken = currentOAuthToken,
+                            rawCookies = currentRawCookies
                         )
+                        if (result.error == null) {
+                            val distinctItems = result.page.items.distinctBy { it.id }
+                            if (distinctItems.isNotEmpty() || result.isHidden) {
+                                artistLikesCache[userId] = CachedArtistLikes(
+                                    items = distinctItems,
+                                    nextHref = result.page.nextHref,
+                                    isHidden = result.isHidden
+                                )
+                            }
+                            _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == userId }?.copy(
+                                likes = distinctItems,
+                                likesNextHref = result.page.nextHref,
+                                likesError = null,
+                                likesLoaded = true,
+                                likesHidden = result.isHidden
+                            )
+                        } else {
+                            val s = currentStrings()
+                            _activeArtistProfile.value = _activeArtistProfile.value?.takeIf { it.id == userId }?.copy(
+                                likesError = formatUserError(result.error, fallback = s.playbackNetworkError),
+                                likesLoaded = true,
+                                likesHidden = false
+                            )
+                        }
                     }
                 }
+            } finally {
+                _loadingMoreArtistTabs.value = _loadingMoreArtistTabs.value - tab
             }
-            _loadingMoreArtistTabs.value = _loadingMoreArtistTabs.value - tab
         }
     }
 
@@ -4388,9 +5148,12 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
             res.onSuccess { details ->
                 val tracks = details.tracks
                 if (tracks.isEmpty()) {
-                    _activeArtistProfile.value = _activeArtistProfile.value?.copy(
-                        playlistsError = "Плейлист пуст или треки недоступны."
-                    )
+                    val emptyMsg = "Плейлист пуст или треки недоступны."
+                    if (_activeArtistProfile.value != null) {
+                        _activeArtistProfile.value = _activeArtistProfile.value?.copy(playlistsError = emptyMsg)
+                    } else {
+                        _uiState.update { it.copy(playbackError = emptyMsg) }
+                    }
                 } else {
                     _uiState.update { state ->
                         val mergedKnown = state.allKnownTracks.toMutableMap()
@@ -4402,9 +5165,12 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onFailure { err ->
                 val s = currentStrings()
-                _activeArtistProfile.value = _activeArtistProfile.value?.copy(
-                    playlistsError = formatUserError(err, fallback = s.playbackNetworkError)
-                )
+                val msg = formatUserError(err, fallback = s.playbackNetworkError)
+                if (_activeArtistProfile.value != null) {
+                    _activeArtistProfile.value = _activeArtistProfile.value?.copy(playlistsError = msg)
+                } else {
+                    _uiState.update { it.copy(playbackError = msg) }
+                }
             }
         }
     }
@@ -4521,9 +5287,12 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         cancelPendingTrackDelay()
+        reconnectJob?.cancel()
+        reconnectJob = null
         streamRecoveryJob?.cancel()
         prefetchJob?.cancel()
         persistJob?.cancel()
+        unregisterNetworkCallback()
         AmplyPlaybackBridge.cancelCrossfade()
         if (AmplyPlaybackBridge.onSkipNext === skipNextBridge) {
             AmplyPlaybackBridge.onSkipNext = null
@@ -4536,6 +5305,12 @@ class AmplyViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (AmplyPlaybackBridge.onStreamSourceError === streamSourceErrorBridge) {
             AmplyPlaybackBridge.onStreamSourceError = null
+        }
+        if (AmplyPlaybackBridge.onTrackEnded === trackEndedBridge) {
+            AmplyPlaybackBridge.onTrackEnded = null
+        }
+        if (AmplyPlaybackBridge.onPlaybackMonitorTick === playbackMonitorTickBridge) {
+            AmplyPlaybackBridge.onPlaybackMonitorTick = null
         }
         persistState(sync = true)
         controllerFuture?.let { MediaController.releaseFuture(it) }

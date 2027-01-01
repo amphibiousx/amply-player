@@ -15,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -25,6 +26,7 @@ import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Precision
+import coil.size.Scale
 
 fun sanitizeImageUrl(raw: String?): String? {
     val clean = raw?.trim().orEmpty()
@@ -75,11 +77,14 @@ fun AmplyArtwork(
     placeholderIconSize: Dp = 24.dp,
     placeholderBackground: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     placeholderTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    contentScale: ContentScale = ContentScale.Crop,
     placeholderContent: (@Composable () -> Unit)? = null
 ) {
     val hasSource = !primaryUrl.isNullOrBlank() || !fallbackUrl.isNullOrBlank()
     Box(
-        modifier = modifier.background(placeholderBackground),
+        modifier = modifier
+            .clipToBounds()
+            .background(placeholderBackground),
         contentAlignment = Alignment.Center
     ) {
         if (!hasSource) {
@@ -105,13 +110,15 @@ fun AmplyArtwork(
 
         if (activeUrl != null) {
             val decodeSizePx = if (preferLarge) 720 else 192
+            val cacheKey = "${activeUrl}_$decodeSizePx"
             val request = remember(appContext, activeUrl, decodeSizePx, preferLarge) {
                 ImageRequest.Builder(appContext)
                     .data(activeUrl)
-                    .memoryCacheKey(activeUrl)
+                    .memoryCacheKey(cacheKey)
                     .diskCacheKey(activeUrl)
-                    .size(decodeSizePx)
-                    .precision(Precision.INEXACT)
+                    .size(decodeSizePx, decodeSizePx)
+                    .scale(Scale.FILL)
+                    .precision(if (preferLarge) Precision.INEXACT else Precision.EXACT)
                     .allowHardware(true)
                     .crossfade(if (preferLarge) 180 else 0)
                     .diskCachePolicy(CachePolicy.ENABLED)
@@ -121,7 +128,7 @@ fun AmplyArtwork(
             AsyncImage(
                 model = request,
                 contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
+                contentScale = contentScale,
                 onError = {
                     if (candidateIndex < candidates.lastIndex) {
                         candidateIndex += 1

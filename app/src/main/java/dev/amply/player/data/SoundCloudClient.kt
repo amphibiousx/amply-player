@@ -50,6 +50,8 @@ class SoundCloudClient(
         .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .followRedirects(true)
         .build()
 
@@ -73,17 +75,36 @@ class SoundCloudClient(
         return candidate.replace(artworkSizeRegex, "-t500x500")
     }
 
-    private fun <T> executeWithBackoff(maxAttempts: Int = 3, block: () -> T): T {
+    private fun isRateLimitOrServerTransient(err: Throwable?): Boolean {
+        val msg = err?.message.orEmpty()
+        return Regex("""HTTP\s+(429|502|503|504)\b""").containsMatchIn(msg)
+    }
+
+    private fun <T> executeWithBackoff(maxAttempts: Int = 4, block: () -> T): T {
         var lastError: Exception? = null
         for (attempt in 1..maxAttempts) {
             try {
                 return block()
             } catch (err: Exception) {
-                if (!isDnsOrOfflineError(err) || attempt == maxAttempts) {
+                val isRateLimit = err.message?.contains("HTTP 429") == true
+                val transient = isDnsOrOfflineError(err) || isTimeoutError(err) || isRateLimitOrServerTransient(err)
+                if (!transient || attempt == maxAttempts) {
                     throw err
                 }
                 lastError = err
-                val delayMs = if (attempt == 1) 350L else 900L
+                val delayMs = if (isRateLimit) {
+                    when (attempt) {
+                        1 -> 1_200L
+                        2 -> 2_500L
+                        else -> 4_000L
+                    }
+                } else {
+                    when (attempt) {
+                        1 -> 600L
+                        2 -> 1_500L
+                        else -> 3_000L
+                    }
+                }
                 try {
                     Thread.sleep(delayMs)
                 } catch (_: InterruptedException) {
@@ -120,95 +141,238 @@ class SoundCloudClient(
         val tracks: List<Track>,
         val artistAvatarsById: Map<String, String> = emptyMap(),
         val artistAvatarsByName: Map<String, String> = emptyMap(),
-        val artistIdsByName: Map<String, String> = emptyMap()
+        val artistIdsByName: Map<String, String> = emptyMap(),
+        val nextHref: String? = null
     )
 
-    suspend fun searchTracksWithAvatars(query: String, limit: Int = 25): Result<SearchTracksResult> =
+    data class SearchArtistItem(
+        val id: String,
+        val name: String,
+        val username: String,
+        val avatarUrl: String,
+        val followersCount: Int,
+        val permalinkUrl: String,
+        val isVerified: Boolean
+    )
+
+    data class SearchArtistsResult(
+        val items: List<SearchArtistItem>,
+        val nextHref: String? = null
+    )
+
+    data class SearchPlaylistItem(
+        val id: String,
+        val title: String,
+        val artist: String,
+        val artworkUrl: String,
+        val trackCount: Int,
+        val isAlbum: Boolean
+    )
+
+    data class SearchPlaylistsResult(
+        val items: List<SearchPlaylistItem>,
+        val nextHref: String? = null
+    )
+
+    private fun restrictionCode(restriction: AmplyUnavailableReason?): String = when (restriction) {
+        AmplyUnavailableReason.PREVIEW -> "preview"
+        AmplyUnavailableReason.DRM -> "geo"
+        AmplyUnavailableReason.DELETED,
+        null -> "unavailable"
+    }
+
+    private fun parseSearchTracksJson(jsonText: String): SearchTracksResult {
+        val root = JSONObject(jsonText)
+        val collection = root.optJSONArray("collection") ?: return SearchTracksResult(emptyList())
+        val tracks = mutableListOf<Track>()
+        val avatarsById = linkedMapOf<String, String>()
+        val avatarsByName = linkedMapOf<String, String>()
+        val idsByName = linkedMapOf<String, String>()
+
+        for (i in 0 until collection.length()) {
+            val obj = collection.optJSONObject(i) ?: continue
+            val rawId = obj.optLong("id", 0L)
+            if (rawId <= 0L) continue
+            val id = rawId.toString()
+            val title = obj.optString("title", "Без названия")
+            val durationMs = obj.optLong("duration", 0L)
+            val genre = obj.optString("genre", "SoundCloud").ifBlank { "SoundCloud" }
+            val permalink = obj.optString("permalink_url", "")
+            val user = obj.optJSONObject("user")
+            val artist = user?.optCleanString("username", "Неизвестный артист") ?: "Неизвестный артист"
+            val artistId = user?.optLong("id", 0L)?.takeIf { it > 0L }?.toString().orEmpty()
+            val rawArt = obj.optCleanString("artwork_url")
+            val rawAvatar = user?.optCleanString("avatar_url").orEmpty()
+            val normalizedAvatar = normalizeArtwork(rawAvatar)
+            val artworkUrl = normalizeArtwork(rawArt, rawAvatar)
+
+            // Store strictly real user profile avatar URLs (never track artwork!).
+            if (artistId.isNotEmpty() && artist.isNotBlank() && !artist.equals("Неизвестный артист", true)) {
+                idsByName.putIfAbsent(artist.trim().lowercase(), artistId)
+            }
+            if (normalizedAvatar.isNotBlank()) {
+                if (artistId.isNotEmpty()) avatarsById.putIfAbsent(artistId, normalizedAvatar)
+                if (artist.isNotBlank() && !artist.equals("Неизвестный артист", true)) {
+                    avatarsByName.putIfAbsent(artist, normalizedAvatar)
+                }
+            }
+
+            val media = obj.optJSONObject("media")
+            val transcodings = media?.optJSONArray("transcodings")
+            val restriction = AmplyUnavailableTrackStore.restrictionReasonFromJson(obj)
+            if (restriction != null) {
+                onTrackRestricted?.invoke(id, restriction)
+            }
+            val chosenTranscodingUrl = pickPreferredTranscoding(transcodings)
+            val unavailable = chosenTranscodingUrl.isEmpty()
+
+            tracks.add(
+                Track(
+                    id = id,
+                    title = title,
+                    artist = artist,
+                    durationMs = durationMs,
+                    genre = genre,
+                    transcodingUrl = chosenTranscodingUrl,
+                    artworkUrl = artworkUrl,
+                    permalinkUrl = permalink,
+                    isFromNetwork = true,
+                    artistId = artistId,
+                    isUnavailable = unavailable,
+                    unavailableReason = if (unavailable) restrictionCode(restriction) else ""
+                )
+            )
+        }
+        return SearchTracksResult(
+            tracks = tracks,
+            artistAvatarsById = avatarsById,
+            artistAvatarsByName = avatarsByName,
+            artistIdsByName = idsByName,
+            nextHref = extractNextHref(root)
+        )
+    }
+
+    suspend fun searchTracksWithAvatars(query: String, limit: Int = 50): Result<SearchTracksResult> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val q = URLEncoder.encode(query.trim(), "UTF-8")
                 if (q.isEmpty()) return@runCatching SearchTracksResult(emptyList())
+                val rawUrl = "https://api-v2.soundcloud.com/search/tracks?q=$q&limit=$limit&linked_partitioning=1&app_locale=en"
+                val jsonText = fetchStringWithClientIdRetry { cid -> appendClientIdIfMissing(rawUrl, cid) }
+                parseSearchTracksJson(jsonText)
+            }
+        }
 
-                var clientId = obtainClientId()
-                var jsonText: String
-                try {
-                    jsonText = fetchString(
-                        "https://api-v2.soundcloud.com/search/tracks?q=$q&client_id=$clientId&limit=$limit"
+    suspend fun searchTracksPage(nextHref: String): Result<SearchTracksResult> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val cleanUrl = nextHref.trim()
+                if (cleanUrl.isEmpty()) return@runCatching SearchTracksResult(emptyList())
+                val jsonText = fetchStringWithClientIdRetry { cid -> appendClientIdIfMissing(cleanUrl, cid) }
+                parseSearchTracksJson(jsonText)
+            }
+        }
+
+    private fun parseSearchUsersJson(jsonText: String): SearchArtistsResult {
+        val root = JSONObject(jsonText)
+        val arr = root.optJSONArray("collection") ?: return SearchArtistsResult(emptyList())
+        val items = buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optLong("id", 0L).takeIf { it > 0L }?.toString() ?: continue
+                val username = obj.optCleanString("username")
+                val fullName = obj.optCleanString("full_name")
+                val display = fullName.ifBlank { username }.trim()
+                if (display.isEmpty()) continue
+                add(
+                    SearchArtistItem(
+                        id = id,
+                        name = display,
+                        username = username.ifBlank { display },
+                        avatarUrl = normalizeArtwork(obj.optCleanString("avatar_url")),
+                        followersCount = obj.optInt("followers_count", 0).coerceAtLeast(0),
+                        permalinkUrl = obj.optCleanString("permalink_url"),
+                        isVerified = obj.optBoolean("verified", false)
                     )
-                } catch (err: Exception) {
-                    if (isDnsOrOfflineError(err)) throw err
-                    clientId = obtainClientId(forceRefresh = true)
-                    jsonText = fetchString(
-                        "https://api-v2.soundcloud.com/search/tracks?q=$q&client_id=$clientId&limit=$limit"
-                    )
-                }
-
-                val root = JSONObject(jsonText)
-                val collection = root.optJSONArray("collection") ?: return@runCatching SearchTracksResult(emptyList())
-                val tracks = mutableListOf<Track>()
-                val avatarsById = linkedMapOf<String, String>()
-                val avatarsByName = linkedMapOf<String, String>()
-                val idsByName = linkedMapOf<String, String>()
-
-                for (i in 0 until collection.length()) {
-                    val obj = collection.optJSONObject(i) ?: continue
-                    val rawId = obj.optLong("id", 0L)
-                    if (rawId <= 0L) continue
-                    val id = rawId.toString()
-                    val title = obj.optString("title", "Без названия")
-                    val durationMs = obj.optLong("duration", 0L)
-                    val genre = obj.optString("genre", "SoundCloud").ifBlank { "SoundCloud" }
-                    val permalink = obj.optString("permalink_url", "")
-                    val user = obj.optJSONObject("user")
-                    val artist = user?.optCleanString("username", "Неизвестный артист") ?: "Неизвестный артист"
-                    val artistId = user?.optLong("id", 0L)?.takeIf { it > 0L }?.toString().orEmpty()
-                    val rawArt = obj.optCleanString("artwork_url")
-                    val rawAvatar = user?.optCleanString("avatar_url").orEmpty()
-                    val normalizedAvatar = normalizeArtwork(rawAvatar)
-                    val artworkUrl = normalizeArtwork(rawArt, rawAvatar)
-
-                    // Store strictly real user profile avatar URLs (never track artwork!).
-                    if (artistId.isNotEmpty() && artist.isNotBlank() && !artist.equals("Неизвестный артист", true)) {
-                        idsByName.putIfAbsent(artist.trim().lowercase(), artistId)
-                    }
-                    if (normalizedAvatar.isNotBlank()) {
-                        if (artistId.isNotEmpty()) avatarsById.putIfAbsent(artistId, normalizedAvatar)
-                        if (artist.isNotBlank() && !artist.equals("Неизвестный артист", true)) {
-                            avatarsByName.putIfAbsent(artist, normalizedAvatar)
-                        }
-                    }
-
-                    val media = obj.optJSONObject("media")
-                    val transcodings = media?.optJSONArray("transcodings")
-                    val restriction = AmplyUnavailableTrackStore.restrictionReasonFromJson(obj)
-                    if (restriction != null) {
-                        onTrackRestricted?.invoke(id, restriction)
-                    }
-                    val chosenTranscodingUrl = pickPreferredTranscoding(transcodings)
-
-                    if (chosenTranscodingUrl.isNotEmpty()) {
-                        tracks.add(
-                            Track(
-                                id = id,
-                                title = title,
-                                artist = artist,
-                                durationMs = durationMs,
-                                genre = genre,
-                                transcodingUrl = chosenTranscodingUrl,
-                                artworkUrl = artworkUrl,
-                                permalinkUrl = permalink,
-                                isFromNetwork = true,
-                                artistId = artistId
-                            )
-                        )
-                    }
-                }
-                SearchTracksResult(
-                    tracks = tracks,
-                    artistAvatarsById = avatarsById,
-                    artistAvatarsByName = avatarsByName,
-                    artistIdsByName = idsByName
                 )
+            }
+        }
+        return SearchArtistsResult(items = items, nextHref = extractNextHref(root))
+    }
+
+    suspend fun searchUsers(query: String, limit: Int = 50): Result<SearchArtistsResult> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val q = URLEncoder.encode(query.trim(), "UTF-8")
+                if (q.isEmpty()) return@runCatching SearchArtistsResult(emptyList())
+                val rawUrl = "https://api-v2.soundcloud.com/search/users?q=$q&limit=$limit&linked_partitioning=1&app_locale=en"
+                val jsonText = fetchStringWithClientIdRetry { cid -> appendClientIdIfMissing(rawUrl, cid) }
+                parseSearchUsersJson(jsonText)
+            }
+        }
+
+    suspend fun searchUsersPage(nextHref: String): Result<SearchArtistsResult> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val cleanUrl = nextHref.trim()
+                if (cleanUrl.isEmpty()) return@runCatching SearchArtistsResult(emptyList())
+                val jsonText = fetchStringWithClientIdRetry { cid -> appendClientIdIfMissing(cleanUrl, cid) }
+                parseSearchUsersJson(jsonText)
+            }
+        }
+
+    private fun parseSearchCollectionsJson(jsonText: String): SearchPlaylistsResult {
+        val root = JSONObject(jsonText)
+        val arr = root.optJSONArray("collection") ?: return SearchPlaylistsResult(emptyList())
+        val items = buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optLong("id", 0L).takeIf { it > 0L }?.toString() ?: continue
+                val title = obj.optCleanString("title")
+                if (title.isEmpty()) continue
+                val userObj = obj.optJSONObject("user")
+                val artist = userObj?.optCleanString("username").orEmpty()
+                val rawArt = obj.optCleanString("artwork_url")
+                val fallbackArt = obj.optJSONArray("tracks")
+                    ?.optJSONObject(0)
+                    ?.optCleanString("artwork_url")
+                    .orEmpty()
+                val isAlbum = obj.optBoolean("is_album", false) ||
+                    obj.optCleanString("set_type").equals("album", ignoreCase = true) ||
+                    obj.optCleanString("kind").equals("album", ignoreCase = true)
+                add(
+                    SearchPlaylistItem(
+                        id = id,
+                        title = title,
+                        artist = artist,
+                        artworkUrl = normalizeArtwork(rawArt, fallbackArt),
+                        trackCount = obj.optInt("track_count", 0).coerceAtLeast(0),
+                        isAlbum = isAlbum
+                    )
+                )
+            }
+        }
+        return SearchPlaylistsResult(items = items, nextHref = extractNextHref(root))
+    }
+
+    suspend fun searchCollections(query: String, limit: Int = 50): Result<SearchPlaylistsResult> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val q = URLEncoder.encode(query.trim(), "UTF-8")
+                if (q.isEmpty()) return@runCatching SearchPlaylistsResult(emptyList())
+                val rawUrl = "https://api-v2.soundcloud.com/search/playlists?q=$q&limit=$limit&linked_partitioning=1&app_locale=en"
+                val jsonText = fetchStringWithClientIdRetry { cid -> appendClientIdIfMissing(rawUrl, cid) }
+                parseSearchCollectionsJson(jsonText)
+            }
+        }
+
+    suspend fun searchCollectionsPage(nextHref: String): Result<SearchPlaylistsResult> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val cleanUrl = nextHref.trim()
+                if (cleanUrl.isEmpty()) return@runCatching SearchPlaylistsResult(emptyList())
+                val jsonText = fetchStringWithClientIdRetry { cid -> appendClientIdIfMissing(cleanUrl, cid) }
+                parseSearchCollectionsJson(jsonText)
             }
         }
 
@@ -713,8 +877,12 @@ class SoundCloudClient(
             val userArt = userObj?.optCleanString("avatar_url").orEmpty()
             val artworkUrl = normalizeArtwork(rawArt, userArt.ifBlank { fallbackAvatar.orEmpty() })
             val permalink = obj.optCleanString("permalink_url")
+            val restriction = AmplyUnavailableTrackStore.restrictionReasonFromJson(obj)
+            if (restriction != null) {
+                onTrackRestricted?.invoke(id.toString(), restriction)
+            }
             val chosenUrl = pickPreferredTranscoding(obj.optJSONObject("media")?.optJSONArray("transcodings"))
-            if (chosenUrl.isBlank()) continue
+            val unavailable = chosenUrl.isBlank()
             out.add(
                 Track(
                     id = id.toString(),
@@ -726,7 +894,9 @@ class SoundCloudClient(
                     artworkUrl = artworkUrl,
                     permalinkUrl = permalink,
                     isFromNetwork = true,
-                    artistId = artistId
+                    artistId = artistId,
+                    isUnavailable = unavailable,
+                    unavailableReason = if (unavailable) restrictionCode(restriction) else ""
                 )
             )
         }
@@ -1039,6 +1209,76 @@ class SoundCloudClient(
         }
     }
 
+    data class ArtistLikesLoadResult(
+        val page: PagedResult<Track>,
+        val error: Throwable? = null,
+        val isHidden: Boolean = false
+    )
+
+    suspend fun fetchArtistLikesPage(
+        url: String,
+        fallbackAvatar: String? = null,
+        oauthToken: String? = null,
+        rawCookies: String? = null
+    ): Result<PagedResult<Track>> = withContext(Dispatchers.IO) {
+        fetchArtistPageJson(url, oauthToken, rawCookies).map { root ->
+            val arr = root.optJSONArray("collection")
+            val items = if (arr != null) parseArtistTracksWithArt(arr, fallbackAvatar) else emptyList()
+            PagedResult(items = items, nextHref = extractNextHref(root))
+        }
+    }
+
+    suspend fun fetchArtistLikesWithFallbacks(
+        userId: String,
+        fallbackAvatar: String? = null,
+        oauthToken: String? = null,
+        rawCookies: String? = null
+    ): ArtistLikesLoadResult = withContext(Dispatchers.IO) {
+        val cleanId = userId.trim()
+        if (cleanId.isEmpty()) {
+            return@withContext ArtistLikesLoadResult(
+                page = PagedResult(emptyList(), null),
+                isHidden = false
+            )
+        }
+        val endpoints = listOf(
+            "https://api-v2.soundcloud.com/users/$cleanId/track_likes?limit=50&linked_partitioning=1&app_locale=en",
+            "https://api-v2.soundcloud.com/users/$cleanId/likes?limit=50&linked_partitioning=1&app_locale=en"
+        )
+        var lastError: Throwable? = null
+        var sawHiddenStatus = false
+        for (url in endpoints) {
+            val res = fetchArtistLikesPage(url, fallbackAvatar, oauthToken, rawCookies)
+            val page = res.getOrNull()
+            if (page != null) {
+                if (page.items.isNotEmpty() || url == endpoints.last()) {
+                    return@withContext ArtistLikesLoadResult(page = page)
+                }
+                // Empty result on first endpoint: check fallback endpoint once before concluding empty.
+                continue
+            }
+            val err = res.exceptionOrNull()
+            val msg = err?.message.orEmpty()
+            val isPrivateOrMissing = Regex("""\b(403|404)\b""").containsMatchIn(msg)
+            if (isPrivateOrMissing) {
+                sawHiddenStatus = true
+                continue
+            }
+            lastError = err
+            if (isDnsOrOfflineError(err) || isTimeoutError(err)) {
+                break
+            }
+        }
+        if (lastError != null) {
+            ArtistLikesLoadResult(page = PagedResult(emptyList(), null), error = lastError)
+        } else {
+            ArtistLikesLoadResult(
+                page = PagedResult(emptyList(), null),
+                isHidden = sawHiddenStatus
+            )
+        }
+    }
+
     suspend fun fetchTrackArtwork(
         trackId: String,
         permalinkUrl: String,
@@ -1147,7 +1387,7 @@ class SoundCloudClient(
                 rawCookies = rawCookies
             )
             val repostsRes = fetchArtistRepostsPage(
-                "https://api-v2.soundcloud.com/stream/users/$userId/reposts?limit=30&app_locale=en",
+                "https://api-v2.soundcloud.com/stream/users/$userId/reposts?limit=50&app_locale=en",
                 baseProfile.avatarUrl,
                 oauthToken,
                 rawCookies
@@ -1340,7 +1580,7 @@ class SoundCloudClient(
             var nextUrl = extractNextHref(firstRoot)
             val seenPages = mutableSetOf<String>()
             var pageCount = 0
-            while (!nextUrl.isNullOrBlank() && seenPages.add(nextUrl) && pageCount < 20) {
+            while (!nextUrl.isNullOrBlank() && seenPages.add(nextUrl) && pageCount < 60) {
                 pageCount++
                 val pageRoot = fetchArtistPageJson(nextUrl, oauthToken, rawCookies).getOrNull() ?: break
                 val pageArr = pageRoot.optJSONArray("collection") ?: pageRoot.optJSONArray("tracks")
@@ -1531,7 +1771,7 @@ class SoundCloudClient(
             )
             var lastDiag = ""
             for (endpoint in endpoints) {
-                val pages = fetchAuthedPagedCollections(endpoint, token, rawCookies, uid, maxPages = 5)
+                val pages = fetchAuthedPagedCollections(endpoint, token, rawCookies, uid, maxPages = 50)
                 if (pages.authFailed) {
                     throw IllegalStateException("Нет доступа к лайкам (${pages.lastDiag}). Повторите вход.")
                 }
@@ -1543,6 +1783,25 @@ class SoundCloudClient(
                 }
             }
             throw IllegalStateException("Ошибка загрузки лайков ($lastDiag).")
+        }
+    }
+
+    suspend fun fetchMyPlayHistory(
+        oauthToken: String,
+        limit: Int = 50,
+        rawCookies: String? = null,
+        userId: Long = 0L
+    ): Result<List<Track>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = oauthToken.trim()
+            if (token.isEmpty()) return@runCatching emptyList()
+            val uid = resolveUserIdOrThrow(token, rawCookies, userId)
+            val endpoint = "https://api-v2.soundcloud.com/me/play-history/tracks?limit=$limit&linked_partitioning=1"
+            val pages = fetchAuthedPagedCollections(endpoint, token, rawCookies, uid, maxPages = 4)
+            if (!pages.anySuccess) return@runCatching emptyList()
+            val merged = mutableListOf<Track>()
+            pages.arrays.forEach { arr -> merged.addAll(parseTracksFromCollection(arr)) }
+            merged.distinctBy { it.id }
         }
     }
 
@@ -1697,7 +1956,26 @@ class SoundCloudClient(
         var lastDiag = ""
         while (!nextUrl.isNullOrBlank() && seenUrls.add(nextUrl) && page < maxPages) {
             page++
-            val (code, body) = executeAuthedGet(nextUrl, token, rawCookies)
+            var code = 0
+            var body = ""
+            for (retry in 0..2) {
+                val res = executeAuthedGet(nextUrl, token, rawCookies)
+                code = res.first
+                body = res.second
+                if (code == 429 || code == 502 || code == 503 || code == 504) {
+                    if (retry < 2) {
+                        val backoff = if (code == 429) (retry + 1) * 1_200L else (retry + 1) * 800L
+                        try {
+                            Thread.sleep(backoff)
+                        } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            break
+                        }
+                        continue
+                    }
+                }
+                break
+            }
             lastDiag = formatDiag(nextUrl, code, token, rawCookies, uid)
             if (code == 401 || code == 403) {
                 return if (anySuccess) {
@@ -1781,7 +2059,7 @@ class SoundCloudClient(
             )
             var lastDiag = ""
             for (endpoint in endpoints) {
-                val pages = fetchAuthedPagedCollections(endpoint, token, rawCookies, uid, maxPages = 10)
+                val pages = fetchAuthedPagedCollections(endpoint, token, rawCookies, uid, maxPages = 30)
                 if (pages.authFailed) {
                     throw IllegalStateException("Нет доступа к плейлистам (${pages.lastDiag}).")
                 }
@@ -1850,7 +2128,7 @@ class SoundCloudClient(
             var anySuccess = false
             var lastDiag = ""
             for ((endpoint, filterAlbumsOnly, unwrapEmbeddedPlaylist) in endpoints) {
-                val pages = fetchAuthedPagedCollections(endpoint, token, rawCookies, uid, maxPages = 10)
+                val pages = fetchAuthedPagedCollections(endpoint, token, rawCookies, uid, maxPages = 30)
                 if (pages.authFailed) {
                     throw IllegalStateException("Нет доступа к альбомам (${pages.lastDiag}).")
                 }
@@ -1927,7 +2205,7 @@ class SoundCloudClient(
             )
             var lastDiag = ""
             for (endpoint in endpoints) {
-                val pages = fetchAuthedPagedCollections(endpoint, token, rawCookies, uid, maxPages = 5)
+                val pages = fetchAuthedPagedCollections(endpoint, token, rawCookies, uid, maxPages = 30)
                 if (pages.authFailed) {
                     throw IllegalStateException("Нет доступа к загрузкам (${pages.lastDiag}).")
                 }
@@ -1958,7 +2236,7 @@ class SoundCloudClient(
             )
             var lastDiag = ""
             for (endpoint in endpoints) {
-                val pages = fetchAuthedPagedCollections(endpoint, token, rawCookies, uid, maxPages = 5)
+                val pages = fetchAuthedPagedCollections(endpoint, token, rawCookies, uid, maxPages = 30)
                 if (pages.authFailed) {
                     throw IllegalStateException("Нет доступа к подпискам (${pages.lastDiag}).")
                 }
@@ -2079,7 +2357,7 @@ class SoundCloudClient(
             var cur = err
             var depth = 0
             while (cur != null && depth < 8) {
-                if (cur is UnknownHostException || cur is ConnectException || cur is SocketTimeoutException) {
+                if (cur is UnknownHostException || cur is ConnectException) {
                     return true
                 }
                 val msg = cur.message?.lowercase().orEmpty()
@@ -2088,7 +2366,9 @@ class SoundCloudClient(
                     msg.contains("no address associated with hostname") ||
                     msg.contains("network is unreachable") ||
                     msg.contains("failed to connect") ||
-                    msg.contains("connection reset")
+                    msg.contains("connection reset") ||
+                    msg.contains("software caused connection abort") ||
+                    msg.contains("unexpected end of stream")
                 ) {
                     return true
                 }

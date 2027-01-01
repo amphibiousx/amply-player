@@ -1,5 +1,7 @@
 package dev.amply.player.ui.screens
 
+import androidx.compose.ui.unit.sp
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -17,6 +19,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -33,7 +36,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -73,6 +78,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -103,12 +109,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import dev.amply.player.i18n.AmplyStrings
@@ -130,7 +138,9 @@ import dev.amply.player.ui.components.LocalTrackActionHandler
 import dev.amply.player.ui.components.TrackActionHandler
 import dev.amply.player.ui.components.TrackCollectionContext
 import dev.amply.player.ui.components.TrackRow
+import dev.amply.player.ui.components.amplyIconImpulse
 import dev.amply.player.ui.components.amplyPressScale
+import dev.amply.player.ui.components.rememberIconImpulseTrigger
 import kotlinx.coroutines.launch
 
 enum class LibrarySection {
@@ -218,10 +228,18 @@ fun HomeScreen(
 
     val isOled = state.themeMode == AmplyThemeMode.OLED
     val cardColor = MaterialTheme.colorScheme.surfaceContainerLow
-    // Clean Pixel / M3 minimalist separation: rely on calm tonal surfaces over oledBlack instead of heavy borders.
-    val cardBorder: BorderStroke? = null
-    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isOled) 0.16f else 0.24f)
-    val sectionShape = RoundedCornerShape(24.dp)
+    val outlineVariantColor = MaterialTheme.colorScheme.outlineVariant
+    // Hairline 0.5dp border strictly in OLED mode to gently define elevated surfaces against true black.
+    val cardBorder: BorderStroke? = remember(isOled, outlineVariantColor) {
+        if (isOled) {
+            BorderStroke(0.5.dp, outlineVariantColor.copy(alpha = 0.20f))
+        } else {
+            null
+        }
+    }
+    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isOled) 0.12f else 0.20f)
+    val previewDividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isOled) 0.09f else 0.16f)
+    val sectionShape = GroupedCardSingle26
 
     val favoritesSortConfig = state.sortConfigFor(SortScreenType.FAVORITES)
     val playlistSortConfig = state.sortConfigFor(SortScreenType.PLAYLIST)
@@ -301,11 +319,11 @@ fun HomeScreen(
     }
 
     val sectionEnterSpec = tween<IntOffset>(
-        durationMillis = 250,
+        durationMillis = dev.amply.player.ui.components.AmplyEnterDurationMs,
         easing = FastOutSlowInEasing
     )
     val sectionExitSpec = tween<IntOffset>(
-        durationMillis = 200,
+        durationMillis = dev.amply.player.ui.components.AmplyExitDurationMs,
         easing = FastOutLinearInEasing
     )
 
@@ -313,8 +331,8 @@ fun HomeScreen(
         // Main vertical library feed (stays mounted underneath to preserve scroll position)
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             // 1. Недавно звучало / Recently played
             item(key = "section_recent") {
@@ -322,8 +340,6 @@ fun HomeScreen(
                 LibrarySectionTile(
                     title = LibrarySection.RECENT.localizedTitle(strings),
                     icon = Icons.Rounded.History,
-                    badgeContainer = MaterialTheme.colorScheme.secondaryContainer,
-                    badgeContent = MaterialTheme.colorScheme.onSecondaryContainer,
                     cardColor = cardColor,
                     cardBorder = cardBorder,
                     shape = sectionShape,
@@ -333,8 +349,8 @@ fun HomeScreen(
                         Text(
                             text = strings.emptyRecentPreview,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                         )
                     } else {
                         Column(modifier = Modifier.fillMaxWidth()) {
@@ -346,7 +362,7 @@ fun HomeScreen(
                                 if (index < preview.lastIndex) {
                                     HorizontalDivider(
                                         modifier = Modifier.padding(horizontal = 16.dp),
-                                        color = dividerColor
+                                        color = previewDividerColor
                                     )
                                 }
                             }
@@ -361,8 +377,6 @@ fun HomeScreen(
                 LibrarySectionTile(
                     title = LibrarySection.FAVORITES.localizedTitle(strings),
                     icon = Icons.Rounded.Favorite,
-                    badgeContainer = MaterialTheme.colorScheme.secondaryContainer,
-                    badgeContent = MaterialTheme.colorScheme.onSecondaryContainer,
                     cardColor = cardColor,
                     cardBorder = cardBorder,
                     shape = sectionShape,
@@ -372,8 +386,8 @@ fun HomeScreen(
                         Text(
                             text = strings.emptyFavoritesPreview,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                         )
                     } else {
                         Column(modifier = Modifier.fillMaxWidth()) {
@@ -385,7 +399,7 @@ fun HomeScreen(
                                 if (index < preview.lastIndex) {
                                     HorizontalDivider(
                                         modifier = Modifier.padding(horizontal = 16.dp),
-                                        color = dividerColor
+                                        color = previewDividerColor
                                     )
                                 }
                             }
@@ -400,8 +414,6 @@ fun HomeScreen(
                 LibrarySectionTile(
                     title = LibrarySection.PLAYLISTS.localizedTitle(strings),
                     icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                    badgeContainer = MaterialTheme.colorScheme.secondaryContainer,
-                    badgeContent = MaterialTheme.colorScheme.onSecondaryContainer,
                     cardColor = cardColor,
                     cardBorder = cardBorder,
                     shape = sectionShape,
@@ -411,34 +423,38 @@ fun HomeScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = strings.emptyPlaylistsPreview,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                                 modifier = Modifier.weight(1f)
                             )
-                            Spacer(modifier = Modifier.size(10.dp))
+                            Spacer(modifier = Modifier.size(12.dp))
                             val emptyCreateInteraction = remember { MutableInteractionSource() }
                             Surface(
                                 onClick = { onRequestCreate(false) },
                                 interactionSource = emptyCreateInteraction,
                                 shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.amplyPressScale(emptyCreateInteraction, 0.95f)
+                                color = Color.Transparent,
+                                border = BorderStroke(
+                                    width = 0.75.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isOled) 0.30f else 0.44f)
+                                ),
+                                modifier = Modifier.amplyPressScale(emptyCreateInteraction, 0.96f)
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                                 ) {
                                     Text(
                                         text = strings.createPlus,
                                         style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
                                         textAlign = TextAlign.Center
                                     )
                                 }
@@ -459,7 +475,7 @@ fun HomeScreen(
                                 if (index < preview.lastIndex) {
                                     HorizontalDivider(
                                         modifier = Modifier.padding(horizontal = 16.dp),
-                                        color = dividerColor
+                                        color = previewDividerColor
                                     )
                                 }
                             }
@@ -477,8 +493,6 @@ fun HomeScreen(
                 LibrarySectionTile(
                     title = LibrarySection.ALBUMS.localizedTitle(strings),
                     icon = Icons.Rounded.Album,
-                    badgeContainer = MaterialTheme.colorScheme.secondaryContainer,
-                    badgeContent = MaterialTheme.colorScheme.onSecondaryContainer,
                     cardColor = cardColor,
                     cardBorder = cardBorder,
                     shape = sectionShape,
@@ -488,12 +502,12 @@ fun HomeScreen(
                         Text(
                             text = strings.emptyAlbumsPreview,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                         )
                     } else {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            val totalRows = localPreview.size + scPreview.size
+                            val totalPreviewCount = localPreview.size + scPreview.size
                             localPreview.forEachIndexed { index, album ->
                                 val fallbackCover = album.trackIds.firstNotNullOfOrNull { tid ->
                                     state.allKnownTracks[tid]?.artworkUrl?.takeIf { it.isNotBlank() }
@@ -504,10 +518,10 @@ fun HomeScreen(
                                     onClick = { openAlbumAction(album.id) },
                                     onMenuClick = { onOpenAlbumMenu(album) }
                                 )
-                                if (index < totalRows - 1) {
+                                if (index < totalPreviewCount - 1) {
                                     HorizontalDivider(
                                         modifier = Modifier.padding(horizontal = 16.dp),
-                                        color = dividerColor
+                                        color = previewDividerColor
                                     )
                                 }
                             }
@@ -516,10 +530,10 @@ fun HomeScreen(
                                     album = scAlbum,
                                     onClick = { openAlbumAction("sc_album_${scAlbum.id}") }
                                 )
-                                if (localPreview.size + index < totalRows - 1) {
+                                if (localPreview.size + index < totalPreviewCount - 1) {
                                     HorizontalDivider(
                                         modifier = Modifier.padding(horizontal = 16.dp),
-                                        color = dividerColor
+                                        color = previewDividerColor
                                     )
                                 }
                             }
@@ -533,8 +547,6 @@ fun HomeScreen(
                 LibrarySectionTile(
                     title = LibrarySection.SUBSCRIPTIONS.localizedTitle(strings),
                     icon = Icons.Rounded.Person,
-                    badgeContainer = MaterialTheme.colorScheme.secondaryContainer,
-                    badgeContent = MaterialTheme.colorScheme.onSecondaryContainer,
                     cardColor = cardColor,
                     cardBorder = cardBorder,
                     shape = sectionShape,
@@ -631,7 +643,7 @@ fun HomeScreen(
                 item(key = "offline_pill") {
                     Surface(
                         onClick = { onPlayTrack(offlineTracks.first(), offlineTracks) },
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(24.dp),
                         color = cardColor,
                         border = cardBorder,
                         modifier = Modifier.fillMaxWidth()
@@ -669,8 +681,6 @@ fun HomeScreen(
                 LibrarySectionTile(
                     title = LibrarySection.UPLOADS.localizedTitle(strings),
                     icon = Icons.Rounded.CloudUpload,
-                    badgeContainer = MaterialTheme.colorScheme.secondaryContainer,
-                    badgeContent = MaterialTheme.colorScheme.onSecondaryContainer,
                     cardColor = cardColor,
                     cardBorder = cardBorder,
                     shape = sectionShape,
@@ -699,10 +709,7 @@ fun HomeScreen(
                             )
                         }
                         if (preview.isNotEmpty()) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                                color = dividerColor
-                            )
+                            Spacer(modifier = Modifier.height(4.dp))
                         }
                     }
                     if (preview.isEmpty() && activeDownloadTrack == null) {
@@ -713,8 +720,8 @@ fun HomeScreen(
                                 else -> strings.emptyUploadsPreview
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                         )
                     } else if (preview.isNotEmpty()) {
                         Column(modifier = Modifier.fillMaxWidth()) {
@@ -726,7 +733,7 @@ fun HomeScreen(
                                 if (index < preview.lastIndex) {
                                     HorizontalDivider(
                                         modifier = Modifier.padding(horizontal = 16.dp),
-                                        color = dividerColor
+                                        color = previewDividerColor
                                     )
                                 }
                             }
@@ -815,149 +822,183 @@ fun HomeScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                 contentDescription = strings.backToLibrary,
-                                tint = MaterialTheme.colorScheme.onBackground
+                                tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.88f)
                             )
                         }
                         Text(
                             text = section.localizedTitle(strings),
                             style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.94f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
                         if (section == LibrarySection.RECENT && recentTracks.isNotEmpty()) {
+                            val (trashPulse, bumpTrash) = rememberIconImpulseTrigger()
                             IconButton(
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    bumpTrash()
                                     showClearHistoryDialog = true
                                 }
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.DeleteOutline,
                                     contentDescription = strings.clearHistoryDesc,
-                                    tint = MaterialTheme.colorScheme.onBackground
+                                    tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+                                    modifier = Modifier.amplyIconImpulse(trashPulse, popScale = 1.07f)
                                 )
                             }
                         }
                         if (section == LibrarySection.FAVORITES && favoriteTracks.isNotEmpty()) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            CompositionLocalProvider(
+                                LocalMinimumInteractiveComponentSize provides Dp.Unspecified
                             ) {
-                                val downloadInteraction = remember { MutableInteractionSource() }
-                                val downloadPressed by downloadInteraction.collectIsPressedAsState()
-                                val downloadContainer by animateColorAsState(
-                                    targetValue = if (downloadPressed) {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    } else {
-                                        Color.Transparent
-                                    },
-                                    animationSpec = tween(durationMillis = 160),
-                                    label = "fav_download_container"
-                                )
-                                val dlTooltip = if (state.isBatchDownloading) {
-                                    strings.cancelDownloadDesc
-                                } else {
-                                    strings.downloadAllLabel
-                                }
-                                AmplyTooltipIconButton(
-                                    tooltipText = dlTooltip,
-                                    contentDescription = dlTooltip,
-                                    onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        if (state.isBatchDownloading) {
-                                            onCancelBatchDownload()
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val actionButtonSize = 30.dp
+                                    val actionIconSize = 19.dp
+                                    val downloadInteraction = remember { MutableInteractionSource() }
+                                    val (downloadPulse, bumpDownload) = rememberIconImpulseTrigger()
+                                    val downloadPressed by downloadInteraction.collectIsPressedAsState()
+                                    val downloadContainer by animateColorAsState(
+                                        targetValue = if (downloadPressed) {
+                                            MaterialTheme.colorScheme.surfaceContainerHigh
                                         } else {
-                                            onDownloadAll(sortedFavoriteTracks)
-                                        }
-                                    },
-                                    icon = if (state.isBatchDownloading) {
-                                        Icons.Rounded.Close
+                                            Color.Transparent
+                                        },
+                                        animationSpec = tween(durationMillis = 160),
+                                        label = "fav_download_container"
+                                    )
+                                    val dlTooltip = if (state.isBatchDownloading) {
+                                        strings.cancelDownloadDesc
                                     } else {
-                                        Icons.Rounded.Download
-                                    },
-                                    containerColor = downloadContainer,
-                                    contentColor = MaterialTheme.colorScheme.onBackground,
-                                    buttonSize = 40.dp,
-                                    iconSize = 21.dp,
-                                    interactionSource = downloadInteraction,
-                                    iconContent = if (state.isBatchDownloading) {
-                                        {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(28.dp),
-                                                    strokeWidth = 2.dp,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Close,
-                                                    contentDescription = strings.cancelDownloadDesc,
-                                                    tint = MaterialTheme.colorScheme.onBackground,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            }
-                                        }
-                                    } else {
-                                        null
+                                        strings.downloadAllLabel
                                     }
-                                )
+                                    AmplyTooltipIconButton(
+                                        tooltipText = dlTooltip,
+                                        contentDescription = dlTooltip,
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            bumpDownload()
+                                            if (state.isBatchDownloading) {
+                                                onCancelBatchDownload()
+                                            } else {
+                                                onDownloadAll(sortedFavoriteTracks)
+                                            }
+                                        },
+                                        icon = if (state.isBatchDownloading) {
+                                            Icons.Rounded.Close
+                                        } else {
+                                            Icons.Rounded.Download
+                                        },
+                                        containerColor = downloadContainer,
+                                        contentColor = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+                                        modifier = Modifier.align(Alignment.CenterVertically),
+                                        buttonSize = actionButtonSize,
+                                        iconSize = actionIconSize,
+                                        interactionSource = downloadInteraction,
+                                        iconModifier = Modifier.amplyIconImpulse(
+                                            triggerKey = downloadPulse,
+                                            popScale = 1.07f,
+                                            nudgeYDp = 2f
+                                        ),
+                                        iconContent = if (state.isBatchDownloading) {
+                                            {
+                                                Box(
+                                                    modifier = Modifier.requiredSize(actionButtonSize),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(22.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Close,
+                                                        contentDescription = strings.cancelDownloadDesc,
+                                                        tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f),
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            null
+                                        }
+                                    )
 
-                                val shuffleInteraction = remember { MutableInteractionSource() }
-                                val shufflePressed by shuffleInteraction.collectIsPressedAsState()
-                                val isFavoritesShuffleActive = state.isShuffleEnabled && state.activeCollectionId == "favorites"
-                                val shuffleLit = shufflePressed || isFavoritesShuffleActive
-                                val shuffleContainer by animateColorAsState(
-                                    targetValue = if (shuffleLit) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        Color.Transparent
-                                    },
-                                    animationSpec = tween(durationMillis = 200),
-                                    label = "fav_shuffle_container"
-                                )
-                                val shuffleContent by animateColorAsState(
-                                    targetValue = if (shuffleLit) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.onBackground
-                                    },
-                                    animationSpec = tween(durationMillis = 200),
-                                    label = "fav_shuffle_content"
-                                )
-                                AmplyTooltipIconButton(
-                                    tooltipText = if (isFavoritesShuffleActive) strings.shuffleOnDesc else strings.shuffleOffDesc,
-                                    contentDescription = if (isFavoritesShuffleActive) strings.shuffleOnDesc else strings.shuffleOffDesc,
-                                    onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onShuffleCollection("favorites", sortedFavoriteTracks)
-                                    },
-                                    icon = Icons.Rounded.Shuffle,
-                                    containerColor = shuffleContainer,
-                                    contentColor = shuffleContent,
-                                    buttonSize = 40.dp,
-                                    iconSize = 21.dp,
-                                    interactionSource = shuffleInteraction
-                                )
+                                    val shuffleInteraction = remember { MutableInteractionSource() }
+                                    val (shufflePulse, bumpShuffle) = rememberIconImpulseTrigger()
+                                    val shufflePressed by shuffleInteraction.collectIsPressedAsState()
+                                    val isFavoritesShuffleActive = state.isShuffleEnabled && state.activeCollectionId == "favorites"
+                                    val shuffleLit = shufflePressed || isFavoritesShuffleActive
+                                    val shuffleContainer by animateColorAsState(
+                                        targetValue = if (shuffleLit) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            Color.Transparent
+                                        },
+                                        animationSpec = tween(durationMillis = 200),
+                                        label = "fav_shuffle_container"
+                                    )
+                                    val shuffleContent by animateColorAsState(
+                                        targetValue = if (shuffleLit) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f)
+                                        },
+                                        animationSpec = tween(durationMillis = 200),
+                                        label = "fav_shuffle_content"
+                                    )
+                                    AmplyTooltipIconButton(
+                                        tooltipText = if (isFavoritesShuffleActive) strings.shuffleOnDesc else strings.shuffleOffDesc,
+                                        contentDescription = if (isFavoritesShuffleActive) strings.shuffleOnDesc else strings.shuffleOffDesc,
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            bumpShuffle()
+                                            onShuffleCollection("favorites", sortedFavoriteTracks)
+                                        },
+                                        icon = Icons.Rounded.Shuffle,
+                                        containerColor = shuffleContainer,
+                                        contentColor = shuffleContent,
+                                        modifier = Modifier.align(Alignment.CenterVertically),
+                                        buttonSize = actionButtonSize,
+                                        iconSize = actionIconSize,
+                                        interactionSource = shuffleInteraction,
+                                        iconModifier = Modifier.amplyIconImpulse(
+                                            triggerKey = shufflePulse,
+                                            popScale = 1.08f
+                                        )
+                                    )
 
-                                AmplyTooltipIconButton(
-                                    tooltipText = strings.sortDesc,
-                                    contentDescription = strings.sortDesc,
-                                    onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        activeSortScreen = SortScreenType.FAVORITES
-                                    },
-                                    icon = Icons.AutoMirrored.Rounded.Sort,
-                                    containerColor = Color.Transparent,
-                                    contentColor = if (favoritesSortConfig != SortConfig()) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onBackground
-                                    },
-                                    buttonSize = 40.dp,
-                                    iconSize = 21.dp
-                                )
+                                    val (sortPulse, bumpSort) = rememberIconImpulseTrigger()
+                                    AmplyTooltipIconButton(
+                                        tooltipText = strings.sortDesc,
+                                        contentDescription = strings.sortDesc,
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            bumpSort()
+                                            activeSortScreen = SortScreenType.FAVORITES
+                                        },
+                                        icon = Icons.AutoMirrored.Rounded.Sort,
+                                        containerColor = Color.Transparent,
+                                        contentColor = if (favoritesSortConfig != SortConfig()) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f)
+                                        },
+                                        modifier = Modifier.align(Alignment.CenterVertically),
+                                        buttonSize = actionButtonSize,
+                                        iconSize = actionIconSize,
+                                        iconModifier = Modifier.amplyIconImpulse(
+                                            triggerKey = sortPulse,
+                                            popScale = 1.07f
+                                        )
+                                    )
+                                }
                             }
                         }
                         val showHeaderCreate = when (section) {
@@ -968,11 +1009,15 @@ fun HomeScreen(
                         if (showHeaderCreate) {
                             Spacer(modifier = Modifier.size(6.dp))
                             val headerCreateInteraction = remember { MutableInteractionSource() }
+                            val (createPulse, bumpCreate) = rememberIconImpulseTrigger()
                             Surface(
-                                onClick = { onRequestCreate(section == LibrarySection.ALBUMS) },
+                                onClick = {
+                                    bumpCreate()
+                                    onRequestCreate(section == LibrarySection.ALBUMS)
+                                },
                                 interactionSource = headerCreateInteraction,
                                 shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 modifier = Modifier.amplyPressScale(headerCreateInteraction, 0.95f)
                             ) {
                                 Row(
@@ -983,30 +1028,37 @@ fun HomeScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.Add,
                                         contentDescription = if (section == LibrarySection.ALBUMS) strings.createAlbum else strings.createPlaylist,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .amplyIconImpulse(createPulse, popScale = 1.08f),
+                                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.90f)
                                     )
                                     Text(
                                         text = strings.create,
                                         style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.90f)
                                     )
                                 }
                             }
                         }
                     }
 
-                    val isVirtualizedTrackSection = section == LibrarySection.RECENT ||
-                        section == LibrarySection.FAVORITES ||
-                        section == LibrarySection.UPLOADS
+                    val sectionVerticalGap = when (section) {
+                        LibrarySection.RECENT,
+                        LibrarySection.FAVORITES,
+                        LibrarySection.UPLOADS -> 0.dp
+                        LibrarySection.PLAYLISTS,
+                        LibrarySection.ALBUMS,
+                        LibrarySection.SUBSCRIPTIONS -> 12.dp
+                    }
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
                         contentPadding = PaddingValues(top = 6.dp, bottom = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(if (isVirtualizedTrackSection) 0.dp else 12.dp)
+                        verticalArrangement = Arrangement.spacedBy(sectionVerticalGap)
                     ) {
                         when (section) {
                             LibrarySection.RECENT -> {
@@ -1067,7 +1119,7 @@ fun HomeScreen(
                                         contentType = { _, _ -> "track_row" }
                                     ) { index, track ->
                                         Surface(
-                                            shape = groupedCardShape(index, recentTracks.size, 24.dp),
+                                            shape = groupedCardShape(index, recentTracks.size, 26.dp),
                                             color = cardColor,
                                             border = cardBorder,
                                             modifier = Modifier
@@ -1082,6 +1134,8 @@ fun HomeScreen(
                                                     isCurrent = state.currentTrack?.id == track.id,
                                                     onClick = { onPlayTrack(track, recentTracks) },
                                                     onToggleLike = { onToggleLike(track) },
+                                                    showLikeButton = false,
+                                                    trailingEndPadding = 8.dp,
                                                     isDownloading = track.id == state.downloadingTrackId,
                                                     isDownloaded = track.id in state.downloadedTrackIds
                                                 )
@@ -1214,7 +1268,7 @@ fun HomeScreen(
                                         contentType = { _, _ -> "track_row" }
                                     ) { index, track ->
                                         Surface(
-                                            shape = groupedCardShape(index, sortedFavoriteTracks.size, 24.dp),
+                                            shape = groupedCardShape(index, sortedFavoriteTracks.size, 26.dp),
                                             color = cardColor,
                                             border = cardBorder,
                                             modifier = Modifier
@@ -1229,6 +1283,8 @@ fun HomeScreen(
                                                     isCurrent = state.currentTrack?.id == track.id,
                                                     onClick = { onPlayTrackInCollection("favorites", track, sortedFavoriteTracks) },
                                                     onToggleLike = { onToggleLike(track) },
+                                                    showLikeButton = false,
+                                                    trailingEndPadding = 8.dp,
                                                     isDownloading = track.id == state.downloadingTrackId,
                                                     isDownloaded = track.id in state.downloadedTrackIds
                                                 )
@@ -1294,30 +1350,35 @@ fun HomeScreen(
                                                         state.allKnownTracks[tid]?.artworkUrl?.takeIf { it.isNotBlank() }
                                                     }
                                                 if (plCover != null) {
-                                                    AmplyArtwork(
-                                                        primaryUrl = plCover,
-                                                        fallbackUrl = null,
-                                                        contentDescription = album.title,
-                                                        preferLarge = false,
-                                                        placeholderIcon = Icons.AutoMirrored.Rounded.QueueMusic,
-                                                        placeholderBackground = MaterialTheme.colorScheme.tertiaryContainer,
-                                                        placeholderTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                    Box(
                                                         modifier = Modifier
-                                                            .size(50.dp)
-                                                            .clip(RoundedCornerShape(14.dp))
-                                                    )
+                                                            .requiredSize(48.dp)
+                                                            .clip(RoundedCornerShape(12.dp))
+                                                    ) {
+                                                        AmplyArtwork(
+                                                            primaryUrl = plCover,
+                                                            fallbackUrl = null,
+                                                            contentDescription = album.title,
+                                                            preferLarge = false,
+                                                            contentScale = ContentScale.Crop,
+                                                            placeholderIcon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                                            placeholderBackground = MaterialTheme.colorScheme.tertiaryContainer,
+                                                            placeholderTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                            modifier = Modifier.fillMaxSize()
+                                                        )
+                                                    }
                                                 } else {
                                                     Surface(
-                                                        shape = RoundedCornerShape(14.dp),
+                                                        shape = RoundedCornerShape(12.dp),
                                                         color = MaterialTheme.colorScheme.tertiaryContainer,
-                                                        modifier = Modifier.size(50.dp)
+                                                        modifier = Modifier.requiredSize(48.dp)
                                                     ) {
                                                         Box(contentAlignment = Alignment.Center) {
                                                             Icon(
                                                                 imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
                                                                 contentDescription = null,
                                                                 tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                                                modifier = Modifier.size(24.dp)
+                                                                modifier = Modifier.size(22.dp)
                                                             )
                                                         }
                                                     }
@@ -1328,8 +1389,8 @@ fun HomeScreen(
                                                 ) {
                                                     Text(
                                                         text = album.title,
-                                                        style = MaterialTheme.typography.titleMedium,
-                                                        fontWeight = FontWeight.SemiBold,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Medium,
                                                         color = MaterialTheme.colorScheme.onSurface,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
@@ -1339,7 +1400,7 @@ fun HomeScreen(
                                                         Text(
                                                             text = subtitle,
                                                             style = MaterialTheme.typography.bodySmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.76f),
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis
                                                         )
@@ -1347,12 +1408,13 @@ fun HomeScreen(
                                                 }
                                                 IconButton(
                                                     onClick = { onOpenAlbumMenu(album) },
-                                                    modifier = Modifier.size(38.dp)
+                                                    modifier = Modifier.size(36.dp)
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.Rounded.MoreVert,
                                                         contentDescription = strings.playlistActionsDesc,
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.48f),
+                                                        modifier = Modifier.size(19.dp)
                                                     )
                                                 }
                                             }
@@ -1407,16 +1469,16 @@ fun HomeScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                                             ) {
                                                 Surface(
-                                                    shape = RoundedCornerShape(14.dp),
+                                                    shape = RoundedCornerShape(12.dp),
                                                     color = MaterialTheme.colorScheme.secondaryContainer,
-                                                    modifier = Modifier.size(52.dp)
+                                                    modifier = Modifier.requiredSize(48.dp)
                                                 ) {
                                                     Box(contentAlignment = Alignment.Center) {
                                                         Icon(
                                                             imageVector = Icons.Rounded.Album,
                                                             contentDescription = null,
                                                             tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                            modifier = Modifier.size(24.dp)
+                                                            modifier = Modifier.size(22.dp)
                                                         )
                                                     }
                                                 }
@@ -1426,8 +1488,8 @@ fun HomeScreen(
                                                 ) {
                                                     Text(
                                                         text = localAlb.title,
-                                                        style = MaterialTheme.typography.titleMedium,
-                                                        fontWeight = FontWeight.SemiBold,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Medium,
                                                         color = MaterialTheme.colorScheme.onSurface,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
@@ -1437,7 +1499,7 @@ fun HomeScreen(
                                                         Text(
                                                             text = meta,
                                                             style = MaterialTheme.typography.bodySmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.76f),
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis
                                                         )
@@ -1445,12 +1507,13 @@ fun HomeScreen(
                                                 }
                                                 IconButton(
                                                     onClick = { onOpenAlbumMenu(localAlb) },
-                                                    modifier = Modifier.size(38.dp)
+                                                    modifier = Modifier.size(36.dp)
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.Rounded.MoreVert,
                                                         contentDescription = strings.albumActionsDesc,
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.48f),
+                                                        modifier = Modifier.size(19.dp)
                                                     )
                                                 }
                                             }
@@ -1475,28 +1538,33 @@ fun HomeScreen(
                                                     .fillMaxWidth()
                                                     .padding(14.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                                             ) {
-                                                AmplyArtwork(
-                                                    primaryUrl = scAlbum.artworkUrl,
-                                                    fallbackUrl = null,
-                                                    contentDescription = scAlbum.title,
-                                                    preferLarge = false,
-                                                    placeholderIcon = Icons.Rounded.Album,
-                                                    placeholderBackground = MaterialTheme.colorScheme.secondaryContainer,
-                                                    placeholderTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                Box(
                                                     modifier = Modifier
-                                                        .size(52.dp)
-                                                        .clip(RoundedCornerShape(14.dp))
-                                                )
+                                                        .requiredSize(48.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                ) {
+                                                    AmplyArtwork(
+                                                        primaryUrl = scAlbum.artworkUrl,
+                                                        fallbackUrl = null,
+                                                        contentDescription = scAlbum.title,
+                                                        preferLarge = false,
+                                                        contentScale = ContentScale.Crop,
+                                                        placeholderIcon = Icons.Rounded.Album,
+                                                        placeholderBackground = MaterialTheme.colorScheme.secondaryContainer,
+                                                        placeholderTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                }
                                                 Column(
                                                     modifier = Modifier.weight(1f),
                                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                                 ) {
                                                     Text(
                                                         text = scAlbum.title,
-                                                        style = MaterialTheme.typography.titleMedium,
-                                                        fontWeight = FontWeight.SemiBold,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Medium,
                                                         color = MaterialTheme.colorScheme.onSurface,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
@@ -1506,7 +1574,7 @@ fun HomeScreen(
                                                         Text(
                                                             text = meta,
                                                             style = MaterialTheme.typography.bodySmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.76f),
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis
                                                         )
@@ -1728,7 +1796,7 @@ fun HomeScreen(
                                         contentType = { _, _ -> "track_row" }
                                     ) { index, track ->
                                         Surface(
-                                            shape = groupedCardShape(index, uploadedTracks.size, 24.dp),
+                                            shape = groupedCardShape(index, uploadedTracks.size, 26.dp),
                                             color = cardColor,
                                             border = cardBorder,
                                             modifier = Modifier
@@ -1899,48 +1967,68 @@ fun HomeScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                 contentDescription = strings.back,
-                                tint = MaterialTheme.colorScheme.onBackground
+                                tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.88f)
                             )
                         }
                         Text(
                             text = activeAlbum?.title ?: if (isScAlbum) strings.albumTitleFallback else strings.playlistTitleFallback,
                             style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.94f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        if (activeAlbum != null && playlistTracks.isNotEmpty()) {
-                            IconButton(
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    activeSortScreen = collectionSortType
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Sort,
-                                    contentDescription = strings.sortDesc,
-                                    tint = if (collectionSortConfig != SortConfig()) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onBackground
-                                    }
-                                )
-                            }
-                        }
                         val deletableAlbum = activeAlbum?.takeIf { alb -> state.albums.any { it.id == alb.id } }
-                        if (deletableAlbum != null) {
-                            IconButton(onClick = { onOpenAlbumMenu(deletableAlbum) }) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = if (deletableAlbum.isAlbum) {
-                                        strings.albumActionsDesc
-                                    } else {
-                                        strings.playlistActionsDesc
-                                    },
-                                    tint = MaterialTheme.colorScheme.onBackground
-                                )
+                        val showAlbumSort = activeAlbum != null && playlistTracks.isNotEmpty()
+                        if (showAlbumSort || deletableAlbum != null) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (showAlbumSort) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                activeSortScreen = collectionSortType
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.Sort,
+                                            contentDescription = strings.sortDesc,
+                                            tint = if (collectionSortConfig != SortConfig()) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f)
+                                            },
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                if (deletableAlbum != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .clickable { onOpenAlbumMenu(deletableAlbum) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = if (deletableAlbum.isAlbum) {
+                                                strings.albumActionsDesc
+                                            } else {
+                                                strings.playlistActionsDesc
+                                            },
+                                            tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -2077,8 +2165,12 @@ fun HomeScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
+                                                val (colShufflePulse, bumpColShuffle) = rememberIconImpulseTrigger()
                                                 Button(
-                                                    onClick = { onToggleCollectionPlayback(activeAlbum.id, playlistTracks) },
+                                                    onClick = {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        onToggleCollectionPlayback(activeAlbum.id, playlistTracks)
+                                                    },
                                                     interactionSource = playBtnInteraction,
                                                     shape = CircleShape,
                                                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
@@ -2104,7 +2196,9 @@ fun HomeScreen(
                                                             Icon(
                                                                 imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                                                 contentDescription = null,
-                                                                modifier = Modifier.size(20.dp)
+                                                                modifier = Modifier
+                                                                    .size(20.dp)
+                                                                    .amplyIconImpulse(isThisCollectionPlaying, popScale = 1.07f)
                                                             )
                                                             Text(
                                                                 text = if (playing) strings.pauseLabel else strings.listen,
@@ -2115,22 +2209,55 @@ fun HomeScreen(
                                                         }
                                                     }
                                                 }
+                                                val colShuffleInteraction = remember { MutableInteractionSource() }
+                                                val colShufflePressed by colShuffleInteraction.collectIsPressedAsState()
+                                                val isColShuffleActive = state.isShuffleEnabled && state.activeCollectionId == activeAlbum.id
+                                                val colShuffleLit = colShufflePressed || isColShuffleActive
+                                                val colShuffleContainer by animateColorAsState(
+                                                    targetValue = if (colShuffleLit) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        Color.Transparent
+                                                    },
+                                                    animationSpec = tween(durationMillis = 180),
+                                                    label = "col_shuffle_container"
+                                                )
+                                                val colShuffleContent by animateColorAsState(
+                                                    targetValue = if (colShuffleLit) {
+                                                        MaterialTheme.colorScheme.onPrimary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onBackground
+                                                    },
+                                                    animationSpec = tween(durationMillis = 180),
+                                                    label = "col_shuffle_content"
+                                                )
+                                                val colShuffleDesc = if (isColShuffleActive) strings.shuffleOnDesc else strings.shuffleOffDesc
                                                 AmplyTooltipIconButton(
-                                                    tooltipText = strings.shuffleLabel,
-                                                    contentDescription = strings.shuffleLabel,
+                                                    tooltipText = colShuffleDesc,
+                                                    contentDescription = colShuffleDesc,
                                                     onClick = {
                                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        bumpColShuffle()
                                                         onShuffleCollection(activeAlbum.id, playlistTracks)
                                                     },
                                                     icon = Icons.Rounded.Shuffle,
-                                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                    border = BorderStroke(
-                                                        0.75.dp,
-                                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.16f)
-                                                    ),
+                                                    containerColor = colShuffleContainer,
+                                                    contentColor = colShuffleContent,
+                                                    border = if (colShuffleLit) {
+                                                        null
+                                                    } else {
+                                                        BorderStroke(
+                                                            0.75.dp,
+                                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)
+                                                        )
+                                                    },
                                                     buttonSize = 48.dp,
-                                                    iconSize = 21.dp
+                                                    iconSize = 21.dp,
+                                                    interactionSource = colShuffleInteraction,
+                                                    iconModifier = Modifier.amplyIconImpulse(
+                                                        triggerKey = colShufflePulse,
+                                                        popScale = 1.08f
+                                                    )
                                                 )
                                             }
                                         }
@@ -2263,7 +2390,7 @@ fun HomeScreen(
                                     contentType = { _, _ -> "track_row" }
                                 ) { index, track ->
                                     Surface(
-                                        shape = groupedCardShape(index, filteredPlaylistTracks.size, 24.dp),
+                                        shape = groupedCardShape(index, filteredPlaylistTracks.size, 26.dp),
                                         color = cardColor,
                                         border = cardBorder,
                                         modifier = Modifier.fillMaxWidth()
@@ -2284,7 +2411,8 @@ fun HomeScreen(
                                                             isCurrent = state.currentTrack?.id == track.id,
                                                             onClick = { onPlayTrackInCollection(activeAlbum.id, track, playlistTracks) },
                                                             onToggleLike = { onToggleLike(track) },
-                                                            trailingEndPadding = if (!isScAlbum) 0.dp else 6.dp,
+                                                            horizontalPadding = 14.dp,
+                                                            trailingEndPadding = if (!isScAlbum) 0.dp else 8.dp,
                                                             isDownloading = track.id == state.downloadingTrackId,
                                                             isDownloaded = track.id in state.downloadedTrackIds
                                                         )
@@ -2295,13 +2423,13 @@ fun HomeScreen(
                                                         onClick = { onRemoveTrackFromAlbum(activeAlbum.id, track) },
                                                         modifier = Modifier
                                                             .padding(end = 6.dp)
-                                                            .size(32.dp)
+                                                            .size(34.dp)
                                                     ) {
                                                         Icon(
                                                             imageVector = Icons.Rounded.Close,
                                                             contentDescription = strings.clear,
-                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            modifier = Modifier.size(18.dp)
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.48f),
+                                                            modifier = Modifier.size(17.dp)
                                                         )
                                                     }
                                                 }
@@ -2397,50 +2525,62 @@ private fun AmplyTooltipIconButton(
     containerColor: Color,
     contentColor: Color,
     modifier: Modifier = Modifier,
-    buttonSize: androidx.compose.ui.unit.Dp = 40.dp,
-    iconSize: androidx.compose.ui.unit.Dp = 20.dp,
+    buttonSize: Dp = 40.dp,
+    iconSize: Dp = 20.dp,
     border: BorderStroke? = null,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+    iconModifier: Modifier = Modifier,
     iconContent: (@Composable () -> Unit)? = null
 ) {
-    TooltipBox(
-        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-        tooltip = {
-            PlainTooltip(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text(
-                    text = tooltipText,
-                    style = MaterialTheme.typography.labelMedium
-                )
-            }
-        },
-        state = rememberTooltipState(),
-        modifier = modifier
+    CompositionLocalProvider(
+        LocalMinimumInteractiveComponentSize provides Dp.Unspecified
     ) {
-        Surface(
-            onClick = onClick,
-            interactionSource = interactionSource,
-            shape = CircleShape,
-            color = containerColor,
-            contentColor = contentColor,
-            border = border,
-            modifier = Modifier
-                .size(buttonSize)
-                .amplyPressScale(interactionSource, 0.92f)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                if (iconContent != null) {
-                    iconContent()
-                } else {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = contentDescription,
-                        tint = contentColor,
-                        modifier = Modifier.size(iconSize)
+        TooltipBox(
+            positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+            tooltip = {
+                PlainTooltip(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = tooltipText,
+                        style = MaterialTheme.typography.labelMedium
                     )
+                }
+            },
+            state = rememberTooltipState(),
+            modifier = modifier.requiredSize(buttonSize)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = containerColor,
+                contentColor = contentColor,
+                border = border,
+                modifier = Modifier
+                    .requiredSize(buttonSize)
+                    .amplyPressScale(interactionSource, 0.92f)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = LocalIndication.current,
+                        onClick = onClick
+                    )
+            ) {
+                Box(
+                    modifier = Modifier.requiredSize(buttonSize),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (iconContent != null) {
+                        iconContent()
+                    } else {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = contentDescription,
+                            tint = contentColor,
+                            modifier = iconModifier.size(iconSize)
+                        )
+                    }
                 }
             }
         }
@@ -2451,8 +2591,6 @@ private fun AmplyTooltipIconButton(
 private fun LibrarySectionTile(
     title: String,
     icon: ImageVector,
-    badgeContainer: Color,
-    badgeContent: Color,
     cardColor: Color,
     cardBorder: BorderStroke?,
     shape: RoundedCornerShape,
@@ -2460,42 +2598,38 @@ private fun LibrarySectionTile(
     content: @Composable () -> Unit
 ) {
     val view = androidx.compose.ui.platform.LocalView.current
+    val headerInteraction = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Section header sits cleanly ABOVE the card tile, matching Search's "Недавние запросы".
+        // Minimal editorial header: bare muted icon + tracked title + whisper-thin chevron.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
-                .clickable {
+                .clickable(
+                    interactionSource = headerInteraction,
+                    indication = null
+                ) {
                     dev.amply.player.ui.haptics.AmplyHaptics.lightTap(view)
                     onOpen()
                 }
-                .padding(horizontal = 4.dp, vertical = 2.dp),
+                .padding(horizontal = 6.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = badgeContainer,
-                modifier = Modifier.size(32.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = badgeContent,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                modifier = Modifier.size(17.dp)
+            )
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 0.45.sp),
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.90f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -2503,8 +2637,8 @@ private fun LibrarySectionTile(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = LocalAmplyStrings.current.openSectionDesc(title),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.size(17.dp)
             )
         }
 
@@ -2521,8 +2655,7 @@ private fun LibrarySectionTile(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(vertical = 8.dp)
             ) {
                 content()
             }
@@ -2530,15 +2663,29 @@ private fun LibrarySectionTile(
     }
 }
 
+private val GroupedCardSingle26 = RoundedCornerShape(26.dp)
+private val GroupedCardTop26 = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+private val GroupedCardBottom26 = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp)
+private val GroupedCardMiddle = RoundedCornerShape(0.dp)
+
 private fun groupedCardShape(
     index: Int,
     count: Int,
-    radius: androidx.compose.ui.unit.Dp
-): RoundedCornerShape = when {
-    count <= 1 -> RoundedCornerShape(radius)
-    index == 0 -> RoundedCornerShape(topStart = radius, topEnd = radius)
-    index == count - 1 -> RoundedCornerShape(bottomStart = radius, bottomEnd = radius)
-    else -> RoundedCornerShape(0.dp)
+    radius: Dp
+): RoundedCornerShape = if (radius == 26.dp) {
+    when {
+        count <= 1 -> GroupedCardSingle26
+        index == 0 -> GroupedCardTop26
+        index == count - 1 -> GroupedCardBottom26
+        else -> GroupedCardMiddle
+    }
+} else {
+    when {
+        count <= 1 -> RoundedCornerShape(radius)
+        index == 0 -> RoundedCornerShape(topStart = radius, topEnd = radius)
+        index == count - 1 -> RoundedCornerShape(bottomStart = radius, bottomEnd = radius)
+        else -> GroupedCardMiddle
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -2555,9 +2702,7 @@ private fun LibraryPreviewTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 6.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color.Transparent)
+            .heightIn(min = 62.dp)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = if (trackActions != null) {
@@ -2570,33 +2715,38 @@ private fun LibraryPreviewTrackRow(
                 }
             )
             .padding(
-                start = 10.dp,
-                end = if (showMenuIcon && trackActions != null) 2.dp else 10.dp,
+                start = 16.dp,
+                end = if (showMenuIcon && trackActions != null) 8.dp else 16.dp,
                 top = 7.dp,
                 bottom = 7.dp
             ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        AmplyArtwork(
-            primaryUrl = track.artworkUrl,
-            fallbackUrl = null,
-            contentDescription = track.title,
-            preferLarge = false,
-            placeholderBackground = MaterialTheme.colorScheme.surfaceContainerHigh,
-            placeholderTint = MaterialTheme.colorScheme.onSurfaceVariant,
+        Box(
             modifier = Modifier
-                .size(46.dp)
-                .clip(RoundedCornerShape(13.dp))
-        )
+                .requiredSize(48.dp)
+                .clip(RoundedCornerShape(12.dp))
+        ) {
+            AmplyArtwork(
+                primaryUrl = track.artworkUrl,
+                fallbackUrl = null,
+                contentDescription = track.title,
+                preferLarge = false,
+                contentScale = ContentScale.Crop,
+                placeholderBackground = MaterialTheme.colorScheme.surfaceContainerHigh,
+                placeholderTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(1.dp)
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 text = track.title,
                 style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -2604,7 +2754,7 @@ private fun LibraryPreviewTrackRow(
             Text(
                 text = track.artist,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -2617,8 +2767,8 @@ private fun LibraryPreviewTrackRow(
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
                     contentDescription = strings.trackActions,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.48f),
+                    modifier = Modifier.size(19.dp)
                 )
             }
         }
@@ -2639,6 +2789,7 @@ private fun LibraryPreviewAlbumRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 62.dp)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = if (onMenuClick != null) {
@@ -2652,7 +2803,7 @@ private fun LibraryPreviewAlbumRow(
             )
             .padding(
                 start = 16.dp,
-                end = if (showMenuIcon && onMenuClick != null) 6.dp else 16.dp,
+                end = if (showMenuIcon && onMenuClick != null) 8.dp else 16.dp,
                 top = 7.dp,
                 bottom = 7.dp
             ),
@@ -2660,30 +2811,35 @@ private fun LibraryPreviewAlbumRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (coverUrl.isNotBlank()) {
-            AmplyArtwork(
-                primaryUrl = coverUrl,
-                fallbackUrl = null,
-                contentDescription = album.title,
-                preferLarge = false,
-                placeholderIcon = Icons.AutoMirrored.Rounded.QueueMusic,
-                placeholderBackground = MaterialTheme.colorScheme.surfaceContainerHigh,
-                placeholderTint = MaterialTheme.colorScheme.primary,
+            Box(
                 modifier = Modifier
-                    .size(46.dp)
-                    .clip(RoundedCornerShape(13.dp))
-            )
+                    .requiredSize(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+            ) {
+                AmplyArtwork(
+                    primaryUrl = coverUrl,
+                    fallbackUrl = null,
+                    contentDescription = album.title,
+                    preferLarge = false,
+                    contentScale = ContentScale.Crop,
+                    placeholderIcon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    placeholderBackground = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    placeholderTint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         } else {
             Surface(
-                shape = RoundedCornerShape(13.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.size(46.dp)
+                modifier = Modifier.requiredSize(48.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(21.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
@@ -2713,7 +2869,8 @@ private fun LibraryPreviewAlbumRow(
                     } else {
                         strings.playlistActionsDesc
                     },
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.48f),
+                    modifier = Modifier.size(19.dp)
                 )
             }
         }
@@ -2729,23 +2886,29 @@ private fun LibraryPreviewSoundCloudAlbumRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 62.dp)
             .combinedClickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        AmplyArtwork(
-            primaryUrl = album.artworkUrl,
-            fallbackUrl = null,
-            contentDescription = album.title,
-            preferLarge = false,
-            placeholderIcon = Icons.Rounded.Album,
-            placeholderBackground = MaterialTheme.colorScheme.secondaryContainer,
-            placeholderTint = MaterialTheme.colorScheme.onSecondaryContainer,
+        Box(
             modifier = Modifier
-                .size(46.dp)
-                .clip(RoundedCornerShape(13.dp))
-        )
+                .requiredSize(48.dp)
+                .clip(RoundedCornerShape(12.dp))
+        ) {
+            AmplyArtwork(
+                primaryUrl = album.artworkUrl,
+                fallbackUrl = null,
+                contentDescription = album.title,
+                preferLarge = false,
+                contentScale = ContentScale.Crop,
+                placeholderIcon = Icons.Rounded.Album,
+                placeholderBackground = MaterialTheme.colorScheme.secondaryContainer,
+                placeholderTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(1.dp)
@@ -2784,7 +2947,7 @@ private fun SectionEmptyCard(
     onAction: (() -> Unit)? = null,
     secondaryActionLabel: String? = null,
     onSecondaryAction: (() -> Unit)? = null,
-    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp
+    horizontalPadding: Dp = 16.dp
 ) {
     Surface(
         shape = shape,

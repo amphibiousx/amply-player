@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -49,11 +50,12 @@ import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
@@ -74,12 +76,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -90,7 +95,10 @@ import dev.amply.player.model.AmplyProfileTab
 import dev.amply.player.model.Track
 import dev.amply.player.ui.components.AmplyArtwork
 import dev.amply.player.ui.components.LocalTrackActionHandler
+import dev.amply.player.ui.components.amplyIconImpulse
 import dev.amply.player.ui.components.amplyPressScale
+import dev.amply.player.ui.components.rememberIconImpulseTrigger
+import dev.amply.player.ui.haptics.AmplyHaptics
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -108,6 +116,7 @@ fun AmplyArtistProfileScreen(
     onRetryProfile: () -> Unit,
     onLoadMore: (AmplyProfileTab) -> Unit,
     onRetryTab: (AmplyProfileTab) -> Unit,
+    onLoadLikesIfNeeded: () -> Unit = {},
     onRefreshArtworks: (List<Track>) -> Unit,
     onPlayTrack: (Track) -> Unit,
     onOpenPlaylist: (AmplyArtistPlaylist) -> Unit,
@@ -117,6 +126,7 @@ fun AmplyArtistProfileScreen(
     onTogglePlayPause: () -> Unit = {},
     bottomBar: @Composable () -> Unit = {}
 ) {
+    val hapticsView = LocalView.current
     var selectedTab by remember(profile?.id) { mutableStateOf(AmplyProfileTab.UPLOADS) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -129,21 +139,30 @@ fun AmplyArtistProfileScreen(
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
 
     val strings = dev.amply.player.i18n.LocalAmplyStrings.current
-    val cardBorder: BorderStroke? = null
+    val cardBorder: BorderStroke? = if (isOled) {
+        BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.14f))
+    } else {
+        null
+    }
 
     LaunchedEffect(selectedTab, profile?.id) {
         listState.scrollToItem(0)
+        if (selectedTab == AmplyProfileTab.LIKES && profile != null && !profile.likesLoaded) {
+            onLoadLikesIfNeeded()
+        }
     }
 
     // Deduplicate lists defensively so LazyColumn keys can never throw IllegalArgumentException.
     val uploads = remember(profile?.uploads) { profile?.uploads.orEmpty().distinctBy { it.id } }
     val playlists = remember(profile?.playlists) { profile?.playlists.orEmpty().distinctBy { it.id } }
     val reposts = remember(profile?.reposts) { profile?.reposts.orEmpty().distinctBy { it.id } }
+    val likes = remember(profile?.likes) { profile?.likes.orEmpty().distinctBy { it.id } }
 
-    LaunchedEffect(profile?.id, selectedTab, uploads.size, reposts.size) {
+    LaunchedEffect(profile?.id, selectedTab, uploads.size, reposts.size, likes.size) {
         val currentTracks = when (selectedTab) {
             AmplyProfileTab.UPLOADS -> uploads
             AmplyProfileTab.REPOSTS -> reposts
+            AmplyProfileTab.LIKES -> likes
             AmplyProfileTab.PLAYLISTS -> emptyList()
         }
         if (currentTracks.isNotEmpty()) {
@@ -155,12 +174,14 @@ fun AmplyArtistProfileScreen(
         AmplyProfileTab.UPLOADS -> profile?.uploadsNextHref
         AmplyProfileTab.PLAYLISTS -> profile?.playlistsNextHref
         AmplyProfileTab.REPOSTS -> profile?.repostsNextHref
+        AmplyProfileTab.LIKES -> profile?.likesNextHref
     }
     val currentTabLoadingMore = selectedTab in loadingMoreTabs
     val currentTabError = when (selectedTab) {
         AmplyProfileTab.UPLOADS -> profile?.uploadsError
         AmplyProfileTab.PLAYLISTS -> profile?.playlistsError
         AmplyProfileTab.REPOSTS -> profile?.repostsError
+        AmplyProfileTab.LIKES -> profile?.likesError
     }
 
     LaunchedEffect(listState, selectedTab, currentTabNextHref, currentTabLoadingMore, profile?.id) {
@@ -172,7 +193,7 @@ fun AmplyArtistProfileScreen(
         }
             .distinctUntilChanged()
             .collect { (lastVisible, totalItems) ->
-                if (totalItems > 0 && lastVisible >= totalItems - 5) {
+                if (totalItems > 0 && lastVisible >= totalItems - 6) {
                     onLoadMore(selectedTab)
                 }
             }
@@ -260,7 +281,7 @@ fun AmplyArtistProfileScreen(
                         containerColor = MaterialTheme.colorScheme.background,
                         scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         titleContentColor = MaterialTheme.colorScheme.onBackground,
-                        navigationIconContentColor = MaterialTheme.colorScheme.onBackground
+                        navigationIconContentColor = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.88f)
                     ),
                     title = {
                         AnimatedContent(
@@ -284,10 +305,18 @@ fun AmplyArtistProfileScreen(
                         }
                     },
                     navigationIcon = {
-                        IconButton(onClick = onBack) {
+                        val (backPulse, bumpBack) = rememberIconImpulseTrigger()
+                        IconButton(
+                            onClick = {
+                                AmplyHaptics.lightTap(hapticsView)
+                                bumpBack()
+                                onBack()
+                            }
+                        ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = strings.backToPlayer
+                                contentDescription = strings.backToPlayer,
+                                modifier = Modifier.amplyIconImpulse(backPulse, popScale = 1.06f, nudgeXDp = -2.5f)
                             )
                         }
                     }
@@ -358,9 +387,9 @@ fun AmplyArtistProfileScreen(
                                 start = 16.dp,
                                 end = 16.dp,
                                 top = 12.dp,
-                                bottom = innerPadding.calculateBottomPadding() + 12.dp
+                                bottom = innerPadding.calculateBottomPadding() + 16.dp
                             ),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             item(key = "header") {
                                 Surface(
@@ -472,7 +501,10 @@ fun AmplyArtistProfileScreen(
                                         ) { isFollowing ->
                                             if (isFollowing) {
                                                 OutlinedButton(
-                                                    onClick = { onToggleFollow(activeProfile) },
+                                                    onClick = {
+                                                        AmplyHaptics.lightTap(hapticsView)
+                                                        onToggleFollow(activeProfile)
+                                                    },
                                                     interactionSource = followInteraction,
                                                     shape = CircleShape,
                                                     modifier = Modifier
@@ -486,14 +518,19 @@ fun AmplyArtistProfileScreen(
                                                         Icon(
                                                             imageVector = Icons.Rounded.Check,
                                                             contentDescription = null,
-                                                            modifier = Modifier.size(18.dp)
+                                                            modifier = Modifier
+                                                                .size(18.dp)
+                                                                .amplyIconImpulse(activeProfile.isFollowing, popScale = 1.08f)
                                                         )
                                                         Text(strings.followingState, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                                                     }
                                                 }
                                             } else {
                                                 Button(
-                                                    onClick = { onToggleFollow(activeProfile) },
+                                                    onClick = {
+                                                        AmplyHaptics.lightTap(hapticsView)
+                                                        onToggleFollow(activeProfile)
+                                                    },
                                                     interactionSource = followInteraction,
                                                     shape = CircleShape,
                                                     modifier = Modifier
@@ -507,7 +544,9 @@ fun AmplyArtistProfileScreen(
                                                         Icon(
                                                             imageVector = Icons.Rounded.PersonAdd,
                                                             contentDescription = null,
-                                                            modifier = Modifier.size(18.dp)
+                                                            modifier = Modifier
+                                                                .size(18.dp)
+                                                                .amplyIconImpulse(activeProfile.isFollowing, popScale = 1.08f)
                                                         )
                                                         Text(strings.follow, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                                                     }
@@ -519,18 +558,30 @@ fun AmplyArtistProfileScreen(
                             }
 
                             item(key = "tabs") {
-                                PrimaryTabRow(
+                                PrimaryScrollableTabRow(
                                     selectedTabIndex = selectedTab.ordinal,
                                     containerColor = MaterialTheme.colorScheme.background,
                                     contentColor = MaterialTheme.colorScheme.primary,
-                                    divider = {},
-                                    modifier = Modifier.fillMaxWidth()
+                                    edgePadding = 4.dp,
+                                    divider = {
+                                        HorizontalDivider(
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(
+                                                alpha = if (isOled) 0.14f else 0.24f
+                                            )
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp, bottom = 2.dp)
                                 ) {
                                     AmplyProfileTab.entries.forEach { tab ->
                                         val isSelected = selectedTab == tab
                                         Tab(
                                             selected = isSelected,
-                                            onClick = { selectedTab = tab },
+                                            onClick = {
+                                                AmplyHaptics.lightTap(hapticsView)
+                                                selectedTab = tab
+                                            },
                                             selectedContentColor = MaterialTheme.colorScheme.primary,
                                             unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                             text = {
@@ -538,16 +589,19 @@ fun AmplyArtistProfileScreen(
                                                     AmplyProfileTab.UPLOADS -> strings.artistTabTracks
                                                     AmplyProfileTab.PLAYLISTS -> strings.artistTabPlaylists
                                                     AmplyProfileTab.REPOSTS -> strings.artistTabReposts
+                                                    AmplyProfileTab.LIKES -> strings.artistTabLikes
                                                 }
                                                 Text(
                                                     text = tabLabel,
                                                     maxLines = 1,
+                                                    softWrap = false,
                                                     overflow = TextOverflow.Ellipsis,
                                                     style = MaterialTheme.typography.labelLarge.copy(
                                                         fontSize = 13.sp,
                                                         letterSpacing = (-0.1).sp
                                                     ),
-                                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    modifier = Modifier.padding(horizontal = 4.dp)
                                                 )
                                             }
                                         )
@@ -565,6 +619,11 @@ fun AmplyArtistProfileScreen(
                                                 isHardError = currentTabError?.startsWith("Не удалось") == true,
                                                 emptyText = strings.artistNoUploads,
                                                 cardBorder = cardBorder,
+                                                modifier = Modifier.animateItem(
+                                                    fadeInSpec = tween(180),
+                                                    placementSpec = null,
+                                                    fadeOutSpec = tween(120)
+                                                ),
                                                 onRetry = { onRetryTab(AmplyProfileTab.UPLOADS) }
                                             )
                                         }
@@ -645,12 +704,56 @@ fun AmplyArtistProfileScreen(
                                         }
                                     }
                                 }
+
+                                AmplyProfileTab.LIKES -> {
+                                    if (likes.isEmpty()) {
+                                        item(key = "likes_state") {
+                                            val showInitialLoader = currentTabLoadingMore ||
+                                                (!activeProfile.likesLoaded && currentTabError == null)
+                                            val calmMessage = when {
+                                                currentTabError != null -> currentTabError
+                                                activeProfile.likesHidden -> strings.artistLikesHidden
+                                                else -> null
+                                            }
+                                            TabStateCard(
+                                                isLoading = showInitialLoader,
+                                                message = calmMessage,
+                                                isHardError = currentTabError != null,
+                                                emptyText = strings.artistNoLikes,
+                                                cardBorder = cardBorder,
+                                                modifier = Modifier.animateItem(
+                                                    fadeInSpec = tween(180),
+                                                    placementSpec = null,
+                                                    fadeOutSpec = tween(120)
+                                                ),
+                                                onRetry = { onRetryTab(AmplyProfileTab.LIKES) }
+                                            )
+                                        }
+                                    } else {
+                                        items(
+                                            items = likes,
+                                            key = { "l_${it.id}" },
+                                            contentType = { "artist_track" }
+                                        ) { track ->
+                                            ArtistTrackRow(
+                                                track = track,
+                                                isCurrent = track.id == currentTrackId,
+                                                isPlaying = isPlaying,
+                                                fallbackAvatar = activeProfile.avatarUrl,
+                                                cardBorder = cardBorder,
+                                                onClick = { onPlayTrack(track) },
+                                                onTogglePlayPause = onTogglePlayPause
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
                             val hasItems = when (selectedTab) {
                                 AmplyProfileTab.UPLOADS -> uploads.isNotEmpty()
                                 AmplyProfileTab.PLAYLISTS -> playlists.isNotEmpty()
                                 AmplyProfileTab.REPOSTS -> reposts.isNotEmpty()
+                                AmplyProfileTab.LIKES -> likes.isNotEmpty()
                             }
                             if (hasItems && currentTabLoadingMore) {
                                 item(key = "loading_more") {
@@ -726,6 +829,7 @@ private fun TabStateCard(
     isHardError: Boolean,
     emptyText: String,
     cardBorder: BorderStroke?,
+    modifier: Modifier = Modifier,
     onRetry: () -> Unit
 ) {
     val strings = dev.amply.player.i18n.LocalAmplyStrings.current
@@ -733,9 +837,9 @@ private fun TabStateCard(
         shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = cardBorder,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(top = 8.dp)
+            .padding(top = 4.dp)
     ) {
         Column(
             modifier = Modifier
@@ -812,19 +916,21 @@ private fun ArtistTrackRow(
     ) {
         Row(
             modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.size(46.dp)
+            Box(
+                modifier = Modifier
+                    .requiredSize(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
             ) {
                 AmplyArtwork(
                     primaryUrl = track.artworkUrl,
                     fallbackUrl = fallbackAvatar,
                     contentDescription = track.title,
                     preferLarge = false,
+                    contentScale = ContentScale.Crop,
+                    placeholderBackground = MaterialTheme.colorScheme.surfaceContainerHigh,
                     placeholderTint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -835,16 +941,28 @@ private fun ArtistTrackRow(
             ) {
                 Text(
                     text = track.title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isCurrent) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = if (track.isUnavailable) 0.62f else 1f)
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val statusSuffix = when {
+                    !track.isUnavailable -> ""
+                    track.unavailableReason == "geo" -> " • ${strings.trackGeoBlockedLabel}"
+                    track.unavailableReason == "preview" -> " • ${strings.trackPreviewOnlyLabel}"
+                    else -> " • ${strings.trackUnavailableLabel}"
+                }
                 Text(
-                    text = track.artist,
+                    text = "${track.artist}$statusSuffix",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                        alpha = (if (track.isUnavailable) 0.62f else 1f) * 0.76f
+                    ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -854,9 +972,13 @@ private fun ArtistTrackRow(
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 if (isCurrent) {
+                    val hapticsView = LocalView.current
                     val playInteraction = remember { MutableInteractionSource() }
                     Surface(
-                        onClick = onTogglePlayPause,
+                        onClick = {
+                            AmplyHaptics.lightTap(hapticsView)
+                            onTogglePlayPause()
+                        },
                         interactionSource = playInteraction,
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.primaryContainer,
@@ -869,9 +991,9 @@ private fun ArtistTrackRow(
                             AnimatedContent(
                                 targetState = isPlaying,
                                 transitionSpec = {
-                                    (fadeIn(tween(150)) + scaleIn(initialScale = 0.82f, animationSpec = tween(150)))
+                                    (fadeIn(tween(150)) + scaleIn(initialScale = 0.92f, animationSpec = tween(150)))
                                         .togetherWith(
-                                            fadeOut(tween(110)) + scaleOut(targetScale = 0.82f, animationSpec = tween(110))
+                                            fadeOut(tween(110)) + scaleOut(targetScale = 0.94f, animationSpec = tween(110))
                                         )
                                 },
                                 label = "artist_track_play_state"
@@ -879,21 +1001,30 @@ private fun ArtistTrackRow(
                                 Icon(
                                     imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                     contentDescription = if (playing) strings.pauseLabel else strings.playLabel,
-                                    modifier = Modifier.size(17.dp)
+                                    modifier = Modifier
+                                        .size(17.dp)
+                                        .amplyIconImpulse(isPlaying, popScale = 1.07f)
                                 )
                             }
                         }
                     }
                 }
                 if (trackActions != null) {
+                    val (menuPulse, bumpMenu) = rememberIconImpulseTrigger()
                     IconButton(
-                        onClick = { trackActions.onOpenTrackMenu(track) },
-                        modifier = Modifier.size(34.dp)
+                        onClick = {
+                            bumpMenu()
+                            trackActions.onOpenTrackMenu(track)
+                        },
+                        modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.MoreVert,
                             contentDescription = strings.trackActions,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.48f),
+                            modifier = Modifier
+                                .size(19.dp)
+                                .amplyIconImpulse(menuPulse, popScale = 1.07f)
                         )
                     }
                 }
@@ -922,17 +1053,19 @@ private fun ArtistPlaylistRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.size(46.dp)
+            Box(
+                modifier = Modifier
+                    .requiredSize(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
             ) {
                 AmplyArtwork(
                     primaryUrl = playlist.artworkUrl,
                     fallbackUrl = fallbackAvatar,
                     contentDescription = playlist.title,
                     preferLarge = false,
+                    contentScale = ContentScale.Crop,
                     placeholderIcon = Icons.Rounded.Album,
+                    placeholderBackground = MaterialTheme.colorScheme.surfaceContainerHigh,
                     placeholderTint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -943,7 +1076,7 @@ private fun ArtistPlaylistRow(
             ) {
                 Text(
                     text = playlist.title,
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,

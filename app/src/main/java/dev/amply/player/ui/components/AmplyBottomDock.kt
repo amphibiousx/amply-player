@@ -2,12 +2,7 @@ package dev.amply.player.ui.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -44,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,13 +49,18 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.amply.player.model.Track
 import dev.amply.player.player.AmplyTab
+import dev.amply.player.ui.haptics.AmplyHaptics
+import kotlin.math.abs
 
 @Composable
 fun AmplyBottomDock(
@@ -79,32 +80,46 @@ fun AmplyBottomDock(
     progressProvider: () -> Float = { progress }
 ) {
     val strings = dev.amply.player.i18n.LocalAmplyStrings.current
-    val miniPlayerCorner = 18.dp
-    val miniPlayerShape = RoundedCornerShape(miniPlayerCorner)
-    val surfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(
-        alpha = if (isDark) 0.92f else 0.96f
+    val miniPlayerShape = remember { RoundedCornerShape(22.dp) }
+    val miniPlayerArtShape = remember { RoundedCornerShape(12.dp) }
+    val miniPlayerSurfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(
+        alpha = if (isDark) 0.72f else 0.88f
     )
-    val border = BorderStroke(
-        width = 0.5.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.16f else 0.12f)
+    val navDockSurfaceColor = MaterialTheme.colorScheme.surfaceContainer.copy(
+        alpha = if (isDark) 0.70f else 0.86f
     )
+    val outlineColor = MaterialTheme.colorScheme.outlineVariant
+    val dockBorderStroke = remember(isDark, outlineColor) {
+        BorderStroke(
+            width = Dp.Hairline,
+            color = outlineColor.copy(alpha = if (isDark) 0.13f else 0.10f)
+        )
+    }
+    val dockShadowElevation = if (isDark) 0.dp else 1.dp
     val activeProgressColor = MaterialTheme.colorScheme.primary.copy(
-        alpha = if (isDark) 0.62f else 0.72f
+        alpha = if (isDark) 0.56f else 0.68f
     )
     val trackProgressColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-        alpha = if (isDark) 0.16f else 0.18f
+        alpha = if (isDark) 0.08f else 0.10f
     )
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         if (currentTrack != null) {
+            val hapticsView = LocalView.current
             var dragSum by remember { mutableFloatStateOf(0f) }
+            var isDraggingHoriz by remember { mutableStateOf(false) }
+            val settledDragXState = animateFloatAsState(
+                targetValue = if (isDraggingHoriz) dragSum else 0f,
+                animationSpec = AmplySheetSettleSpring,
+                label = "dock_swipe_offset"
+            )
             val cardInteraction = remember { MutableInteractionSource() }
             val likeInteraction = remember { MutableInteractionSource() }
             val playInteraction = remember { MutableInteractionSource() }
@@ -113,65 +128,52 @@ fun AmplyBottomDock(
                 onClick = onExpandPlayer,
                 interactionSource = cardInteraction,
                 shape = miniPlayerShape,
-                color = surfaceColor,
-                border = border,
-                tonalElevation = 2.dp,
-                shadowElevation = 4.dp,
+                color = miniPlayerSurfaceColor,
+                border = dockBorderStroke,
+                tonalElevation = 0.dp,
+                shadowElevation = dockShadowElevation,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .amplyPressScale(cardInteraction, 0.988f)
+                    .graphicsLayer {
+                        val visualX = if (isDraggingHoriz) dragSum else settledDragXState.value
+                        translationX = visualX
+                        alpha = (1f - (abs(visualX) / 480f)).coerceIn(0.80f, 1f)
+                    }
+                    .amplyPressScale(cardInteraction, 0.990f)
                     .clip(miniPlayerShape)
                     .pointerInput(currentTrack.id) {
                         detectHorizontalDragGestures(
-                            onDragStart = { dragSum = 0f },
-                            onHorizontalDrag = { _, delta -> dragSum += delta },
-                            onDragEnd = {
-                                if (dragSum < -80f) onNext()
-                                else if (dragSum > 80f) onPrevious()
+                            onDragStart = {
+                                isDraggingHoriz = true
                                 dragSum = 0f
+                            },
+                            onHorizontalDrag = { _, delta ->
+                                dragSum = (dragSum + delta * 0.55f).coerceIn(-108f, 108f)
+                            },
+                            onDragCancel = {
+                                isDraggingHoriz = false
+                                dragSum = 0f
+                            },
+                            onDragEnd = {
+                                val finalDrag = dragSum
+                                isDraggingHoriz = false
+                                dragSum = 0f
+                                if (finalDrag < -54f) {
+                                    AmplyHaptics.skip(hapticsView)
+                                    onNext()
+                                } else if (finalDrag > 54f) {
+                                    AmplyHaptics.skip(hapticsView)
+                                    onPrevious()
+                                }
                             }
                         )
                     }
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    // Soft, whisper-thin GPU draw-phase progress bar well inside the rounded corners.
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 22.dp)
-                            .padding(top = 4.dp)
-                            .height(1.5.dp)
-                            .drawBehind {
-                                val fraction = progressProvider().coerceIn(0f, 1f)
-                                val strokePx = size.height
-                                val halfStroke = strokePx / 2f
-                                val centerY = halfStroke
-                                val maxX = (size.width - halfStroke).coerceAtLeast(halfStroke)
-                                drawLine(
-                                    color = trackProgressColor,
-                                    start = Offset(halfStroke, centerY),
-                                    end = Offset(maxX, centerY),
-                                    strokeWidth = strokePx,
-                                    cap = StrokeCap.Round
-                                )
-                                if (fraction > 0.001f) {
-                                    val usableWidth = (maxX - halfStroke).coerceAtLeast(0f)
-                                    val activeEndX = (halfStroke + usableWidth * fraction).coerceIn(halfStroke, maxX)
-                                    drawLine(
-                                        color = activeProgressColor,
-                                        start = Offset(halfStroke, centerY),
-                                        end = Offset(activeEndX, centerY),
-                                        strokeWidth = strokePx,
-                                        cap = StrokeCap.Round
-                                    )
-                                }
-                            }
-                    )
-
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 8.dp),
+                            .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         AmplyArtwork(
@@ -182,7 +184,7 @@ fun AmplyBottomDock(
                             placeholderTint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
                                 .size(44.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(miniPlayerArtShape)
                         )
 
                         Spacer(Modifier.width(12.dp))
@@ -208,36 +210,51 @@ fun AmplyBottomDock(
                             )
                         }
 
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(2.dp))
 
                         val likeTint by animateColorAsState(
-                            targetValue = if (isLiked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            animationSpec = AmplyPillColorSpring,
+                            targetValue = if (isLiked) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.88f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f)
+                            },
+                            animationSpec = AmplyColorFadeSpec,
                             label = "dock_like_tint"
                         )
                         IconButton(
-                            onClick = onToggleLike,
+                            onClick = {
+                                AmplyHaptics.lightTap(hapticsView)
+                                onToggleLike()
+                            },
                             interactionSource = likeInteraction,
                             modifier = Modifier
-                                .size(38.dp)
-                                .amplyPressScale(likeInteraction, 0.88f)
+                                .size(36.dp)
+                                .amplyPressScale(likeInteraction, 0.92f)
                         ) {
                             Icon(
                                 imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                 contentDescription = strings.likeLabel,
                                 tint = likeTint,
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .amplyIconImpulse(
+                                        triggerKey = isLiked,
+                                        popScale = if (isLiked) 1.08f else 0.96f
+                                    )
                             )
                         }
 
                         Spacer(Modifier.width(4.dp))
 
                         FilledIconButton(
-                            onClick = onTogglePlayPause,
+                            onClick = {
+                                AmplyHaptics.lightTap(hapticsView)
+                                onTogglePlayPause()
+                            },
                             interactionSource = playInteraction,
                             modifier = Modifier
                                 .size(40.dp)
-                                .amplyPressScale(playInteraction, 0.90f),
+                                .amplyPressScale(playInteraction, 0.93f),
                             shape = CircleShape,
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
@@ -246,35 +263,65 @@ fun AmplyBottomDock(
                         ) {
                             AnimatedContent(
                                 targetState = isPlaying,
-                                transitionSpec = {
-                                    (fadeIn(tween(150)) + scaleIn(initialScale = 0.82f, animationSpec = tween(150)))
-                                        .togetherWith(
-                                            fadeOut(tween(110)) + scaleOut(targetScale = 0.82f, animationSpec = tween(110))
-                                        )
-                                },
+                                transitionSpec = { amplyIconSwitchTransform() },
                                 label = "dock_play_icon"
                             ) { playing ->
                                 Icon(
                                     imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                     contentDescription = if (playing) strings.pauseLabel else strings.playLabel,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .amplyIconImpulse(triggerKey = isPlaying, popScale = 1.07f)
                                 )
                             }
                         }
                     }
+
+                    // Delicate hairline GPU progress bar aligned inside the rounded bottom edge.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .padding(bottom = 1.dp)
+                            .height(0.75.dp)
+                            .drawBehind {
+                                val fraction = progressProvider().coerceIn(0f, 1f)
+                                val strokePx = size.height
+                                val halfStroke = strokePx / 2f
+                                val maxX = (size.width - halfStroke).coerceAtLeast(halfStroke)
+                                drawLine(
+                                    color = trackProgressColor,
+                                    start = Offset(halfStroke, halfStroke),
+                                    end = Offset(maxX, halfStroke),
+                                    strokeWidth = strokePx,
+                                    cap = StrokeCap.Round
+                                )
+                                if (fraction > 0.001f) {
+                                    val usableWidth = (maxX - halfStroke).coerceAtLeast(0f)
+                                    val activeEndX = (halfStroke + usableWidth * fraction).coerceIn(halfStroke, maxX)
+                                    drawLine(
+                                        color = activeProgressColor,
+                                        start = Offset(halfStroke, halfStroke),
+                                        end = Offset(activeEndX, halfStroke),
+                                        strokeWidth = strokePx,
+                                        cap = StrokeCap.Round
+                                    )
+                                }
+                            }
+                    )
                 }
             }
         }
 
         Surface(
             shape = CircleShape,
-            color = surfaceColor,
-            border = border,
-            tonalElevation = 2.dp,
-            shadowElevation = 4.dp
+            color = navDockSurfaceColor,
+            border = dockBorderStroke,
+            tonalElevation = 0.dp,
+            shadowElevation = dockShadowElevation
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 5.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.5.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -302,33 +349,51 @@ private fun AmplyTabPill(
     label: String,
     onClick: () -> Unit
 ) {
+    val hapticsView = LocalView.current
     val interactionSource = remember { MutableInteractionSource() }
     val bg by animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent,
-        animationSpec = AmplyPillColorSpring,
+        targetValue = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.13f) else Color.Transparent,
+        animationSpec = AmplyColorFadeSpec,
         label = "tab_bg"
     )
     val contentColor by animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = AmplyPillColorSpring,
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+        },
+        animationSpec = AmplyColorFadeSpec,
         label = "tab_fg"
     )
 
     Row(
         modifier = Modifier
-            .amplyPressScale(interactionSource, 0.95f)
+            .amplyPressScale(interactionSource, 0.96f)
             .clip(CircleShape)
             .background(bg)
             .clickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
-                onClick = onClick
+                onClick = {
+                    AmplyHaptics.lightTap(hapticsView)
+                    onClick()
+                }
             )
-            .padding(horizontal = 18.dp, vertical = 8.dp),
+            .padding(horizontal = 18.dp, vertical = 7.5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
     ) {
-        Icon(icon, contentDescription = label, tint = contentColor, modifier = Modifier.size(20.dp))
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = contentColor,
+            modifier = Modifier
+                .size(20.dp)
+                .amplyIconImpulse(
+                    triggerKey = selected,
+                    popScale = if (selected) 1.07f else 0.97f
+                )
+        )
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,

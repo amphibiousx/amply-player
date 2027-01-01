@@ -5,7 +5,8 @@ import androidx.compose.runtime.Immutable
 enum class AmplyProfileTab(val label: String) {
     UPLOADS("Треки"),
     PLAYLISTS("Плейлисты"),
-    REPOSTS("Репосты")
+    REPOSTS("Репосты"),
+    LIKES("Лайки")
 }
 
 @Immutable
@@ -36,10 +37,15 @@ data class AmplyArtistProfile(
     val uploads: List<Track> = emptyList(),
     val playlists: List<AmplyArtistPlaylist> = emptyList(),
     val reposts: List<Track> = emptyList(),
+    val likes: List<Track> = emptyList(),
     val uploadsNextHref: String? = null,
     val playlistsNextHref: String? = null,
     val repostsNextHref: String? = null,
+    val likesNextHref: String? = null,
     val uploadsError: String? = null,
     val playlistsError: String? = null,
-    val repostsError: String? = null
+    val repostsError: String? = null,
+    val likesError: String? = null,
+    val likesLoaded: Boolean = false,
+    val likesHidden: Boolean = false
 )

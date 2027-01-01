@@ -12,22 +12,20 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -57,7 +55,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.IntOffset
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.amply.player.model.OverlayRoute
 import dev.amply.player.player.AmplyTab
@@ -186,6 +183,21 @@ class MainActivity : ComponentActivity() {
             }
             var showLinkPromptDialog by remember { mutableStateOf(false) }
 
+            val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { _ -> }
+            LaunchedEffect(onboardingCompleted) {
+                if (onboardingCompleted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val granted = ContextCompat.checkSelfPermission(
+                        context,
+                        android.Manifest.permission.POST_NOTIFICATIONS
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    if (!granted) {
+                        notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+            }
+
             LaunchedEffect(Unit) {
                 dev.amply.player.navigation.SoundCloudLinks.extractUrlFromIntent(intent)?.let { incomingLink.value = it }
 // Link handling settings are opened on demand from Settings
@@ -194,8 +206,10 @@ class MainActivity : ComponentActivity() {
             val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
             DisposableEffect(lifecycleOwner) {
                 val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                        vm.onAppResumed()
+                    when (event) {
+                        androidx.lifecycle.Lifecycle.Event.ON_RESUME -> vm.onAppResumed()
+                        androidx.lifecycle.Lifecycle.Event.ON_STOP -> vm.onAppBackgrounded()
+                        else -> Unit
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
@@ -320,10 +334,6 @@ class MainActivity : ComponentActivity() {
                     Toast.makeText(context, amplyStrings.exitBackToast, Toast.LENGTH_SHORT).show()
                 }
             }
-            val overlaySlideSpec = spring<IntOffset>(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow
-            )
             MaterialTheme(colorScheme = colorScheme, typography = amplyTypography()) {
                 val unifiedOnBack: () -> Unit = {
                     if (onboardingAuthInProgress) {
@@ -495,8 +505,8 @@ class MainActivity : ComponentActivity() {
                         AnimatedContent(
                             targetState = state.selectedTab,
                             transitionSpec = {
-                                fadeIn(tween(200, easing = FastOutSlowInEasing)) togetherWith
-                                    fadeOut(tween(140, easing = androidx.compose.animation.core.FastOutLinearInEasing))
+                                val forward = targetState.ordinal >= initialState.ordinal
+                                dev.amply.player.ui.components.amplySharedAxisTabTransform(forward)
                             },
                             modifier = Modifier.fillMaxSize().padding(innerPadding),
                             label = "tab_transition"
@@ -560,6 +570,10 @@ class MainActivity : ComponentActivity() {
                                     onOpenAlbum = { albumId ->
                                         vm.selectTab(AmplyTab.HOME)
                                         openAlbumId = albumId
+                                    },
+                                    onLoadMoreSearch = vm::loadMoreSearch,
+                                    onOpenSearchCollection = { item ->
+                                        vm.openArtistPlaylist(item.id)
                                     }
                                 )
                             }
@@ -574,8 +588,8 @@ class MainActivity : ComponentActivity() {
                     }
                     AnimatedVisibility(
                         visible = state.activeOverlay != OverlayRoute.NONE,
-                        enter = slideInHorizontally(initialOffsetX = { it / 5 }, animationSpec = overlaySlideSpec) + fadeIn(tween(240, easing = FastOutSlowInEasing)),
-                        exit = slideOutHorizontally(targetOffsetX = { it / 5 }, animationSpec = overlaySlideSpec) + fadeOut(tween(180, easing = FastOutSlowInEasing))
+                        enter = dev.amply.player.ui.components.amplyOverlayEnter(fullSlide = false),
+                        exit = dev.amply.player.ui.components.amplyOverlayExit(fullSlide = false)
                     ) {
                         Surface(
                             modifier = Modifier.fillMaxSize(),
@@ -668,8 +682,8 @@ class MainActivity : ComponentActivity() {
 
                     AnimatedVisibility(
                         visible = isArtistProfileOpen,
-                        enter = slideInHorizontally(initialOffsetX = { it }, animationSpec = overlaySlideSpec),
-                        exit = slideOutHorizontally(targetOffsetX = { it }, animationSpec = overlaySlideSpec)
+                        enter = dev.amply.player.ui.components.amplyOverlayEnter(fullSlide = true),
+                        exit = dev.amply.player.ui.components.amplyOverlayExit(fullSlide = true)
                     ) {
                         val artistProfile by vm.activeArtistProfile.collectAsState()
                         val isLoadingArtistProfile by vm.isLoadingArtistProfile.collectAsState()
@@ -701,6 +715,7 @@ class MainActivity : ComponentActivity() {
                             onRetryProfile = onRetryArtistProfile,
                             onLoadMore = vm::loadMoreArtistTab,
                             onRetryTab = vm::retryArtistTab,
+                            onLoadLikesIfNeeded = vm::ensureArtistLikesLoaded,
                             onRefreshArtworks = vm::refreshMissingArtworks,
                             onPlayTrack = onPlayArtistTrack,
                             onOpenPlaylist = onOpenArtistPl,
@@ -715,7 +730,7 @@ class MainActivity : ComponentActivity() {
                     AnimatedVisibility(
                         visible = state.isPlayerExpanded,
                         enter = fadeIn(tween(280, easing = FastOutSlowInEasing)),
-                        exit = fadeOut(tween(220, easing = androidx.compose.animation.core.FastOutLinearInEasing))
+                        exit = fadeOut(tween(210, easing = androidx.compose.animation.core.FastOutLinearInEasing))
                     ) {
                         Box(
                             modifier = Modifier
@@ -736,11 +751,11 @@ class MainActivity : ComponentActivity() {
                         visible = state.isPlayerExpanded,
                         enter = slideInVertically(
                             initialOffsetY = { it },
-                            animationSpec = tween(280, easing = FastOutSlowInEasing)
+                            animationSpec = dev.amply.player.ui.components.AmplySheetEnterSpec
                         ),
                         exit = slideOutVertically(
                             targetOffsetY = { it },
-                            animationSpec = tween(220, easing = androidx.compose.animation.core.FastOutLinearInEasing)
+                            animationSpec = dev.amply.player.ui.components.AmplySheetExitSpec
                         )
                     ) {
                         val onCollapsePlayer = remember(vm) { { vm.setPlayerExpanded(false) } }

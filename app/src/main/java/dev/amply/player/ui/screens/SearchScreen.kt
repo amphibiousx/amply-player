@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -33,10 +34,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -44,10 +47,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -67,12 +71,19 @@ import dev.amply.player.ui.components.AmplyArtwork
 import dev.amply.player.ui.components.TrackRow
 import dev.amply.player.ui.components.amplyPressScale
 
+private val SearchTrackSingleShape = RoundedCornerShape(26.dp)
+private val SearchTrackTopShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+private val SearchTrackBottomShape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp)
+private val SearchTrackMiddleShape = RoundedCornerShape(0.dp)
+
 private data class SearchPlaylistCardData(
     val id: String,
     val title: String,
+    val artist: String = "",
     val artworkUrl: String?,
     val trackCount: Int,
-    val isScAlbum: Boolean
+    val isScAlbum: Boolean,
+    val remoteItem: dev.amply.player.data.SoundCloudClient.SearchPlaylistItem? = null
 )
 
 @Composable
@@ -87,15 +98,21 @@ fun SearchScreen(
     onRemoveRecentQuery: (String) -> Unit = {},
     onClearRecentQueries: () -> Unit = {},
     onOpenArtistProfile: (String, String, List<Track>) -> Unit = { _, _, _ -> },
-    onOpenAlbum: (String) -> Unit = {}
+    onOpenAlbum: (String) -> Unit = {},
+    onLoadMoreSearch: (Int) -> Unit = {},
+    onOpenSearchCollection: (dev.amply.player.data.SoundCloudClient.SearchPlaylistItem) -> Unit = {}
 ) {
     val strings = LocalAmplyStrings.current
     val isOled = state.themeMode == AmplyThemeMode.OLED
     val hasActiveTrack = state.currentTrack != null
     val cardColor = MaterialTheme.colorScheme.surfaceContainerLow
     val softAccentTint = MaterialTheme.colorScheme.secondaryContainer
-    val cardBorder: BorderStroke? = null
-    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isOled) 0.10f else 0.20f)
+    val cardBorder: BorderStroke? = if (isOled) {
+        BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.20f))
+    } else {
+        null
+    }
+    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isOled) 0.12f else 0.20f)
     val hasQuery = state.searchQuery.isNotBlank()
 
     val filters = remember(strings) {
@@ -318,7 +335,13 @@ fun SearchScreen(
         }
 
         val queryLower = state.searchQuery.trim().lowercase()
-        val matchingPlaylists = remember(state.albums, state.syncedAlbums, state.allKnownTracks, queryLower) {
+        val matchingPlaylists = remember(
+            state.albums,
+            state.syncedAlbums,
+            state.searchCollectionsResults,
+            state.allKnownTracks,
+            queryLower
+        ) {
             if (queryLower.isEmpty()) emptyList()
             else {
                 val localMatches = state.albums
@@ -348,21 +371,62 @@ fun SearchScreen(
                         SearchPlaylistCardData(
                             id = "sc_album_${sc.id}",
                             title = sc.title,
+                            artist = sc.artist,
                             artworkUrl = sc.artworkUrl.takeIf { it.isNotBlank() } ?: fallbackTrackArt,
                             trackCount = sc.trackCount.coerceAtLeast(sc.trackIds.size),
                             isScAlbum = true
                         )
                     }
-                localMatches + scMatches
+                val remoteMatches = state.searchCollectionsResults.map { item ->
+                    SearchPlaylistCardData(
+                        id = "sc_remote_${item.id}",
+                        title = item.title,
+                        artist = item.artist,
+                        artworkUrl = item.artworkUrl.takeIf { it.isNotBlank() },
+                        trackCount = item.trackCount,
+                        isScAlbum = item.isAlbum,
+                        remoteItem = item
+                    )
+                }
+                (remoteMatches + localMatches + scMatches).distinctBy { it.id }
             }
         }
-        val resultArtists = remember(state.searchResults) {
-            state.searchResults
-                .distinctBy { it.artist.trim().lowercase() }
-                .filter { it.artist.isNotBlank() }
+        val resultArtists = remember(state.searchArtistsResults, state.searchResults) {
+            if (state.searchArtistsResults.isNotEmpty()) {
+                state.searchArtistsResults.map { a ->
+                    dev.amply.player.data.SoundCloudClient.SearchArtistItem(
+                        id = a.id,
+                        name = a.name,
+                        username = a.username,
+                        avatarUrl = a.avatarUrl,
+                        followersCount = a.followersCount,
+                        permalinkUrl = a.permalinkUrl,
+                        isVerified = a.isVerified
+                    )
+                }
+            } else {
+                state.searchResults
+                    .distinctBy { it.artist.trim().lowercase() }
+                    .filter { it.artist.isNotBlank() }
+                    .map { t ->
+                        dev.amply.player.data.SoundCloudClient.SearchArtistItem(
+                            id = t.artistId.ifBlank { t.id },
+                            name = t.artist,
+                            username = t.artist,
+                            avatarUrl = state.resolveArtistAvatar(t.artist, t.artistId).orEmpty(),
+                            followersCount = 0,
+                            permalinkUrl = t.permalinkUrl,
+                            isVerified = false
+                        )
+                    }
+            }
         }
 
-        if (!hasQuery || (state.searchResults.isEmpty() && matchingPlaylists.isEmpty())) {
+        val hasAnyResults = state.searchResults.isNotEmpty() ||
+            state.searchArtistsResults.isNotEmpty() ||
+            matchingPlaylists.isNotEmpty()
+
+        if (!hasQuery || !hasAnyResults) {
             val hapticsView = LocalView.current
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -470,7 +534,32 @@ fun SearchScreen(
                 }
             }
         } else {
+            val resultsListState = rememberLazyListState()
+            val activeNextHref = when (selectedFilterIndex) {
+                0 -> state.searchTracksNextHref
+                1 -> state.searchArtistsNextHref
+                else -> state.searchCollectionsNextHref
+            }
+            LaunchedEffect(resultsListState, selectedFilterIndex, activeNextHref, state.isLoadingMoreSearch) {
+                if (activeNextHref == null || state.isLoadingMoreSearch) return@LaunchedEffect
+                snapshotFlow {
+                    val info = resultsListState.layoutInfo
+                    val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                    lastVisible to info.totalItemsCount
+                }
+                    .distinctUntilChanged()
+                    .collect { (lastVisible, totalItems) ->
+                        if (totalItems > 0 && lastVisible >= totalItems - 6) {
+                            onLoadMoreSearch(selectedFilterIndex)
+                        }
+                    }
+            }
+            LaunchedEffect(selectedFilterIndex) {
+                resultsListState.scrollToItem(0)
+            }
+
             LazyColumn(
+                state = resultsListState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(if (selectedFilterIndex == 0) 0.dp else 10.dp)
@@ -478,52 +567,71 @@ fun SearchScreen(
                 when (selectedFilterIndex) {
                     // Tracks
                     0 -> {
-                        item(key = "res_count_tracks") {
-                            Text(
-                                text = strings.searchResultsLabel(state.searchResults.size),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 10.dp)
-                            )
-                        }
-                        itemsIndexed(
-                            items = state.searchResults,
-                            key = { _, track -> "search_t_${track.id}" },
-                            contentType = { _, _ -> "track_row" }
-                        ) { idx, track ->
-                            val rowShape = when {
-                                state.searchResults.size <= 1 -> RoundedCornerShape(26.dp)
-                                idx == 0 -> RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
-                                idx == state.searchResults.lastIndex -> RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp)
-                                else -> RoundedCornerShape(0.dp)
-                            }
-                            Surface(
-                                shape = rowShape,
-                                color = cardColor,
-                                border = cardBorder,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column {
-                                    if (idx == 0) Spacer(modifier = Modifier.height(6.dp))
-                                    TrackRow(
-                                        track = track,
-                                        isLiked = track.id in state.favoriteTrackIds,
-                                        isCurrent = state.currentTrack?.id == track.id,
-                                        onClick = {
-                                            dismissSearchFocus()
-                                            onPlayTrack(track, listOf(track))
-                                        },
-                                        onToggleLike = { onToggleLike(track) },
-                                        isDownloading = track.id == state.downloadingTrackId,
-                                        isDownloaded = track.id in state.downloadedTrackIds
+                        if (state.searchResults.isEmpty()) {
+                            item(key = "res_tracks_empty") {
+                                Surface(
+                                    shape = RoundedCornerShape(24.dp),
+                                    color = cardColor,
+                                    border = cardBorder,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = strings.searchNoResultsFor(state.searchQuery.trim()),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(24.dp)
                                     )
-                                    if (idx < state.searchResults.lastIndex) {
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(horizontal = 16.dp),
-                                            color = dividerColor
+                                }
+                            }
+                        } else {
+                            item(key = "res_count_tracks") {
+                                Text(
+                                    text = strings.searchResultsLabel(state.searchResults.size),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.64f),
+                                    modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 10.dp)
+                                )
+                            }
+                            itemsIndexed(
+                                items = state.searchResults,
+                                key = { _, track -> "search_t_${track.id}" },
+                                contentType = { _, _ -> "track_row" }
+                            ) { idx, track ->
+                                val rowShape = when {
+                                    state.searchResults.size <= 1 -> SearchTrackSingleShape
+                                    idx == 0 -> SearchTrackTopShape
+                                    idx == state.searchResults.lastIndex -> SearchTrackBottomShape
+                                    else -> SearchTrackMiddleShape
+                                }
+                                Surface(
+                                    shape = rowShape,
+                                    color = cardColor,
+                                    border = cardBorder,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column {
+                                        if (idx == 0) Spacer(modifier = Modifier.height(6.dp))
+                                        TrackRow(
+                                            track = track,
+                                            isLiked = track.id in state.favoriteTrackIds,
+                                            isCurrent = state.currentTrack?.id == track.id,
+                                            onClick = {
+                                                dismissSearchFocus()
+                                                onPlayTrack(track, listOf(track))
+                                            },
+                                            onToggleLike = { onToggleLike(track) },
+                                            isDownloading = track.id == state.downloadingTrackId,
+                                            isDownloaded = track.id in state.downloadedTrackIds
                                         )
-                                    } else {
-                                        Spacer(modifier = Modifier.height(6.dp))
+                                        if (idx < state.searchResults.lastIndex) {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(horizontal = 16.dp),
+                                                color = dividerColor
+                                            )
+                                        } else {
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                        }
                                     }
                                 }
                             }
@@ -554,7 +662,7 @@ fun SearchScreen(
                                 Text(
                                     text = strings.searchResultsLabel(resultArtists.size),
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.64f),
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
                                 )
                             }
@@ -562,17 +670,18 @@ fun SearchScreen(
                                 items = resultArtists,
                                 key = { "res_artist_${it.id}" },
                                 contentType = { "search_artist" }
-                            ) { sampleTrack ->
-                                val avatar = state.resolveArtistAvatar(sampleTrack.artist, sampleTrack.artistId)
+                            ) { artist ->
+                                val avatar = artist.avatarUrl.takeIf { it.isNotBlank() }
+                                    ?: state.resolveArtistAvatar(artist.name, artist.id)
                                 Surface(
                                     onClick = {
                                         dismissSearchFocus()
                                         val artistOnlyTracks = state.searchResults.filter {
-                                            it.artist.equals(sampleTrack.artist, ignoreCase = true)
+                                            it.artistId == artist.id || it.artist.equals(artist.name, ignoreCase = true)
                                         }
                                         onOpenArtistProfile(
-                                            sampleTrack.artist,
-                                            sampleTrack.permalinkUrl,
+                                            artist.name,
+                                            artist.permalinkUrl,
                                             artistOnlyTracks
                                         )
                                     },
@@ -586,44 +695,50 @@ fun SearchScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        AmplyArtwork(
-                                            primaryUrl = avatar,
-                                            fallbackUrl = null,
-                                            contentDescription = sampleTrack.artist,
-                                            preferLarge = false,
-                                            placeholderBackground = MaterialTheme.colorScheme.primaryContainer,
-                                            placeholderTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            placeholderContent = {
-                                                Text(
-                                                    text = sampleTrack.artist.firstOrNull()?.uppercase() ?: "A",
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                                )
-                                            },
+                                        Box(
                                             modifier = Modifier
                                                 .size(48.dp)
                                                 .clip(CircleShape)
-                                        )
+                                        ) {
+                                            AmplyArtwork(
+                                                primaryUrl = avatar,
+                                                fallbackUrl = null,
+                                                contentDescription = artist.name,
+                                                preferLarge = false,
+                                                placeholderBackground = MaterialTheme.colorScheme.primaryContainer,
+                                                placeholderTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                placeholderContent = {
+                                                    Text(
+                                                        text = artist.name.firstOrNull()?.uppercase() ?: "A",
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                    )
+                                                },
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
                                         Column(
                                             modifier = Modifier.weight(1f),
                                             verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
                                             Text(
-                                                text = sampleTrack.artist,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.SemiBold,
+                                                text = artist.name,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Medium,
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
-                                            Text(
-                                                text = sampleTrack.title,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            if (artist.username.isNotBlank() && !artist.username.equals(artist.name, ignoreCase = true)) {
+                                                Text(
+                                                    text = "@${artist.username.trimStart('@')}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -655,7 +770,7 @@ fun SearchScreen(
                                 Text(
                                     text = strings.searchResultsLabel(matchingPlaylists.size),
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.64f),
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
                                 )
                             }
@@ -665,7 +780,14 @@ fun SearchScreen(
                                 contentType = { "search_playlist" }
                             ) { pl ->
                                 Surface(
-                                    onClick = { onOpenAlbum(pl.id) },
+                                    onClick = {
+                                        dismissSearchFocus()
+                                        if (pl.remoteItem != null) {
+                                            onOpenSearchCollection(pl.remoteItem)
+                                        } else {
+                                            onOpenAlbum(pl.id)
+                                        }
+                                    },
                                     shape = RoundedCornerShape(24.dp),
                                     color = cardColor,
                                     border = cardBorder,
@@ -676,46 +798,112 @@ fun SearchScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        AmplyArtwork(
-                                            primaryUrl = pl.artworkUrl,
-                                            fallbackUrl = null,
-                                            contentDescription = pl.title,
-                                            preferLarge = false,
-                                            placeholderIcon = if (pl.isScAlbum) {
-                                                Icons.Rounded.Album
-                                            } else {
-                                                Icons.AutoMirrored.Rounded.QueueMusic
-                                            },
-                                            placeholderBackground = if (pl.isScAlbum) {
-                                                MaterialTheme.colorScheme.secondaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.tertiaryContainer
-                                            },
-                                            placeholderTint = if (pl.isScAlbum) {
-                                                MaterialTheme.colorScheme.onSecondaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onTertiaryContainer
-                                            },
+                                        Box(
                                             modifier = Modifier
                                                 .size(48.dp)
-                                                .clip(RoundedCornerShape(14.dp))
-                                        )
+                                                .clip(RoundedCornerShape(12.dp))
+                                        ) {
+                                            AmplyArtwork(
+                                                primaryUrl = pl.artworkUrl,
+                                                fallbackUrl = null,
+                                                contentDescription = pl.title,
+                                                preferLarge = false,
+                                                placeholderIcon = if (pl.isScAlbum) {
+                                                    Icons.Rounded.Album
+                                                } else {
+                                                    Icons.AutoMirrored.Rounded.QueueMusic
+                                                },
+                                                placeholderBackground = if (pl.isScAlbum) {
+                                                    MaterialTheme.colorScheme.secondaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.tertiaryContainer
+                                                },
+                                                placeholderTint = if (pl.isScAlbum) {
+                                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                                },
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
                                         Column(
                                             modifier = Modifier.weight(1f),
                                             verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
                                             Text(
                                                 text = pl.title,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.SemiBold,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Medium,
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                            if (pl.artist.isNotBlank()) {
+                                                Text(
+                                                    text = pl.artist,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                if (state.isLoadingMoreSearch) {
+                    item(key = "search_loading_more") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.5.dp
+                            )
+                        }
+                    }
+                } else if (state.searchLoadMoreError != null && activeNextHref != null) {
+                    item(key = "search_load_more_error") {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = state.searchLoadMoreError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { onLoadMoreSearch(selectedFilterIndex) }) {
+                                    Text(strings.retry)
+                                }
+                            }
+                        }
+                    }
+                } else if (activeNextHref != null) {
+                    item(key = "search_load_more_btn") {
+                        OutlinedButton(
+                            onClick = { onLoadMoreSearch(selectedFilterIndex) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 10.dp)
+                        ) {
+                            Text(strings.loadMore)
                         }
                     }
                 }

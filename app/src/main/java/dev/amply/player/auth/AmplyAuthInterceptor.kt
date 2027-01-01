@@ -166,7 +166,7 @@ class AmplyAuthInterceptor(
         private const val TAG = "AmplyAuthInterceptor"
         private const val HEADER_RETRIED = "X-Amply-Auth-Retried"
         private val PUBLIC_PROFILE_PATH = Regex(
-            "/(?:users/(?:soundcloud:users:)?[0-9]+(?:/(?:tracks|toptracks|albums|playlists_without_albums|relatedartists|followers|followings))?" +
+            "/(?:users/(?:soundcloud:users:)?[0-9]+(?:/(?:tracks|toptracks|albums|playlists_without_albums|relatedartists|followers|followings|likes|track_likes))?" +
                 "|playlists/(?:soundcloud:playlists:)?[0-9]+(?:/tracks)?|stream/users/[0-9]+/reposts)/?"
         )
     }

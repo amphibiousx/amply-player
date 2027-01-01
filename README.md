@@ -1,7 +1,7 @@
 <h1 align="center">Amply</h1>
 
 <p align="center">
- Experimental third-party SoundCloud client for Android featuring a clean Material Design.
+  Experimental third-party SoundCloud client for Android featuring a clean Material 3 design.
 </p>
 
 <p align="center">
@@ -19,11 +19,11 @@
 
 ## Install
 
-Download the APK from [GitHub Releases](https://github.com/amphibiousx/amply-player/releases). 
+Download the APK from [GitHub Releases](https://github.com/amphibiousx/amply-player/releases).
 
 ## Features
 
-- Open source, no ads, no telemetry, no analytics - ever.
+- Open source, no ads, no telemetry, no analytics — ever
 - No account required, log in only if you want to sync likes and profile data
 - Background playback with lockscreen controls, crossfade, auto-recovery, and 3 repeat modes
 - Parallel search across tracks, artists, and playlists/albums with full artist profile tabs
@@ -46,3 +46,7 @@ Amply is a solo project, so feedback and contributions really help keep it movin
 
 - [Releases](https://github.com/amphibiousx/amply-player/releases)
 - [Telegram](https://t.me/amplydev)
+
+## License
+
+GPL-3.0

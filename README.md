@@ -23,7 +23,7 @@ Download the APK from [GitHub Releases](https://github.com/amphibiousx/amply-pla
 
 ## Features
 
-- Open source, no ads, no telemetry
+- Open source, no ads, no telemetry, no analytics - ever.
 - No account required, log in only if you want to sync likes and profile data
 - Background playback with lockscreen controls, crossfade, auto-recovery, and 3 repeat modes
 - Parallel search across tracks, artists, and playlists/albums with full artist profile tabs
